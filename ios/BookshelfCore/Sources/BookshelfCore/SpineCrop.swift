@@ -145,6 +145,16 @@ public enum SpineCrop {
         )
     }
 
+    /// How large a photo is kept while its crop is being adjusted, longest
+    /// edge in pixels.
+    ///
+    /// A 12MP capture is about 48MB as a bitmap, and holding one of those while
+    /// the user nudges four handles around is how a camera screen gets killed
+    /// for memory. Nothing visible is lost: a spine is stored `storedHeight`
+    /// tall, so even a crop from one corner of this still has more detail than
+    /// a shelf can show.
+    public static let editingEdge = 2400.0
+
     /// How large a stored spine should be, in pixels.
     ///
     /// Small on purpose. A shelf shows a spine about 40pt wide, so even at 3×

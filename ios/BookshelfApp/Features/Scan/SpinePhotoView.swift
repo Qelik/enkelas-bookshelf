@@ -7,8 +7,9 @@ import SwiftUI
 ///
 /// Two ways in, because the camera isn't always available — no hardware (the
 /// Simulator), permission denied, or simply because the book isn't to hand and
-/// there's already a photo in the library. The library path crops to the same
-/// guide shape, so both produce the same kind of image.
+/// there's already a photo in the library. Both arrive at the same confirm step,
+/// and both can have their crop moved by hand from there, so neither is the
+/// second-class path.
 struct SpinePhotoView: View {
     @Environment(SpinePhotos.self) private var photos
     @Environment(\.themeBackground) private var background
@@ -20,7 +21,8 @@ struct SpinePhotoView: View {
     @State private var cameraReady = false
     @State private var cameraDenied = false
     @State private var picked: PhotosPickerItem?
-    @State private var preview: UIImage?
+    @State private var pending: PendingSpine?
+    @State private var adjusting = false
     @State private var busy = false
     @State private var problem: String?
 
@@ -31,8 +33,8 @@ struct SpinePhotoView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if let preview {
-                    confirm(preview)
+                if let pending {
+                    confirm(pending)
                 } else if cameraReady {
                     viewfinder
                 } else {
@@ -48,7 +50,7 @@ struct SpinePhotoView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
                 }
-                if photos.hasPhoto(for: book.id), preview == nil {
+                if photos.hasPhoto(for: book.id), pending == nil {
                     ToolbarItem(placement: .destructiveAction) {
                         Button("Remove", role: .destructive) {
                             photos.delete(bookID: book.id)
@@ -62,6 +64,13 @@ struct SpinePhotoView: View {
             .onChange(of: picked) { _, item in
                 guard let item else { return }
                 Task { await loadFromLibrary(item) }
+            }
+            .fullScreenCover(isPresented: $adjusting) {
+                if let pending {
+                    SpineCropEditor(photo: pending.photo, quad: pending.quad) { quad in
+                        recrop(to: quad)
+                    }
+                }
             }
             .alert("Couldn't save that", isPresented: .constant(problem != nil), presenting: problem) { _ in
                 Button("OK") { problem = nil }
@@ -152,30 +161,51 @@ struct SpinePhotoView: View {
 
     // MARK: - Confirm
 
-    private func confirm(_ image: UIImage) -> some View {
+    private func confirm(_ pending: PendingSpine) -> some View {
         VStack(spacing: 18) {
             Spacer()
             // Shown at the size and shape it will appear on the shelf, so what's
             // being approved is the actual result rather than a full-bleed
             // version of it.
-            Image(uiImage: image)
+            // Bounded on both axes, not just height: a hand-adjusted crop can
+            // be any shape the user wanted, including the whole photo, and a
+            // wide one framed only by its height would run off the screen.
+            Image(uiImage: pending.crop)
                 .resizable()
                 .aspectRatio(contentMode: .fit)
-                .frame(height: 260)
+                .frame(maxWidth: .infinity, maxHeight: 260)
+                .padding(.horizontal, 40)
                 .clipShape(.rect(cornerRadius: 3))
                 .shadow(radius: 6, y: 3)
+                .opacity(busy ? 0.4 : 1)
+                .overlay { if busy { ProgressView().tint(.primary) } }
+
             Text("This is how \(book.title) will sit on the shelf.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 32)
+
+            // Offered every time, not only when detection failed: the crop can
+            // be plausible and still wrong, and the user is the one looking at
+            // the book.
+            Button {
+                adjusting = true
+            } label: {
+                Label("Adjust the crop", systemImage: "crop")
+                    .font(.footnote.weight(.medium))
+            }
+            .buttonStyle(.bordered)
+            .disabled(busy)
+
             Spacer()
             HStack(spacing: 14) {
-                Button("Retake") { preview = nil; picked = nil }
+                Button("Retake") { discard() }
                     .buttonStyle(.bordered)
-                Button("Use this photo") { save(image) }
+                Button("Use this photo") { save(pending.crop) }
                     .buttonStyle(.borderedProminent)
             }
+            .disabled(busy)
             .padding(.bottom, 28)
         }
     }
@@ -197,17 +227,26 @@ struct SpinePhotoView: View {
         busy = true
         defer { busy = false }
         do {
-            let data = try await camera.capture()
-            guard let image = UIImage(data: data) else { throw SpineCameraController.CaptureError.noImage }
+            let capture = try await camera.capture()
             Haptics.saved()
-            preview = image
+            pending = PendingSpine(photo: capture.photo, quad: capture.quad, crop: capture.crop)
         } catch {
             problem = error.localizedDescription
         }
     }
 
+    private func discard() {
+        pending = nil
+        picked = nil
+    }
+
     /// A library photo gets the same treatment as a captured one: cropped to the
-    /// spine shape and shrunk, so the shelf is consistent whichever way it came.
+    /// spine shape, adjustable by hand, and shrunk on the way out — so the shelf
+    /// is consistent whichever way it came.
+    ///
+    /// The picker has no guide to honour, so the middle of the photo is the only
+    /// defensible starting point. It is also frequently wrong, which is exactly
+    /// why the corners can be moved afterwards.
     private func loadFromLibrary(_ item: PhotosPickerItem) async {
         busy = true
         defer { busy = false }
@@ -217,31 +256,36 @@ struct SpinePhotoView: View {
             problem = "Couldn't read that photo."
             return
         }
-        preview = await Task.detached(priority: .userInitiated) {
-            SpinePhotoView.centreCrop(image)
+        let prepared = await Task.detached(priority: .userInitiated) {
+            PendingSpine.centred(on: image)
         }.value
+        guard let prepared else {
+            problem = "Couldn't read that photo."
+            return
+        }
+        pending = prepared
     }
 
-    /// Centre-crop to the spine aspect. The picker has no guide to honour, so the
-    /// middle is the only defensible choice — and the confirm step shows the
-    /// result before it's kept.
-    nonisolated static func centreCrop(_ image: UIImage) -> UIImage? {
-        guard let cg = image.cgImage else { return nil }
-        let size = CGSize(width: cg.width, height: cg.height)
-        var width = size.height * SpineCrop.aspect
-        var height = size.height
-        if width > size.width {
-            width = size.width
-            height = width / SpineCrop.aspect
+    /// Re-cut the same photo to corners the user moved.
+    ///
+    /// Off the main thread: perspective correction on a couple of megapixels is
+    /// visible as a stutter, and it happens the moment the editor closes — which
+    /// is precisely when the app should look composed.
+    private func recrop(to quad: SpineQuad) {
+        guard let photo = pending?.photo else { return }
+        busy = true
+        Task {
+            let crop = await Task.detached(priority: .userInitiated) {
+                SpineCameraController.extract(quad: quad, from: photo)
+            }.value
+            busy = false
+            guard let crop else {
+                problem = "Couldn't use that crop. Try moving the corners a little further apart."
+                return
+            }
+            pending = PendingSpine(photo: photo, quad: quad, crop: crop)
+            Haptics.saved()
         }
-        let rect = CGRect(
-            x: ((size.width - width) / 2).rounded(.down),
-            y: ((size.height - height) / 2).rounded(.down),
-            width: width.rounded(.down),
-            height: height.rounded(.down)
-        )
-        guard let cut = cg.cropping(to: rect) else { return nil }
-        return UIImage(cgImage: cut, scale: 1, orientation: image.imageOrientation)
     }
 
     private func save(_ image: UIImage) {
@@ -252,6 +296,32 @@ struct SpinePhotoView: View {
         photos.save(data, for: book.id)
         Haptics.unlocked()
         dismiss()
+    }
+}
+
+
+/// A photo waiting to be approved, and the crop currently taken from it.
+///
+/// The photo is kept, not just the crop, because the crop is a proposal: the
+/// detector misses spines on patterned dust jackets and busy shelves, and
+/// re-cutting the picture the user already took beats making them take it again.
+struct PendingSpine: Sendable {
+    /// The source photo, upright and no larger than `SpineCrop.editingEdge`.
+    var photo: UIImage
+    /// The region currently kept, in the photo's normalised space.
+    var quad: SpineQuad
+    /// That region, straightened — what goes on the shelf if this is approved.
+    var crop: UIImage
+
+    /// The largest spine-shaped crop in the middle of a photo. The starting
+    /// point for anything that arrives without a guide.
+    static func centred(on image: UIImage) -> PendingSpine? {
+        let photo = image.limited(toLongestEdge: SpineCrop.editingEdge)
+        guard photo.size.width > 0, photo.size.height > 0 else { return nil }
+
+        let quad = SpineManualCrop.centredQuad(imageAspect: photo.size.width / photo.size.height)
+        guard let crop = SpineCameraController.extract(quad: quad, from: photo) else { return nil }
+        return PendingSpine(photo: photo, quad: quad, crop: crop)
     }
 }
 

@@ -5,6 +5,23 @@ import Vision
 import SwiftUI
 import UIKit
 
+/// A photograph, the region kept from it, and that region straightened.
+///
+/// The photo is carried alongside the crop because the crop is not final: the
+/// detector gets a spine wrong often enough — a dust jacket with a picture on
+/// it, two thin paperbacks read as one, a book against a busy shelf — that the
+/// user has to be able to move the corners afterwards. Throwing the photo away
+/// at capture time is what would force them to shoot the book again.
+struct SpineCapture: Sendable {
+    /// The whole photo, upright, and no larger than `SpineCrop.editingEdge`.
+    let photo: UIImage
+    /// The region kept, in `photo`'s normalised space, top-left origin.
+    let quad: SpineQuad
+    /// That region, straightened: what would go on the shelf.
+    let crop: UIImage
+}
+
+
 /// The camera for photographing a book's spine.
 ///
 /// `AVCaptureSession` rather than `UIImagePickerController` because the whole
@@ -49,7 +66,12 @@ final class SpineCameraController: NSObject, ObservableObject {
         }
     }
 
-    private var completion: ((Result<Data, Error>) -> Void)?
+    private var completion: ((Result<SpineCapture, Error>) -> Void)?
+    /// The detection as it stood when the shutter was pressed. Frames keep
+    /// arriving while the photo is taken, and cropping to `detected` in the
+    /// delegate would crop to where the book has got to rather than where it
+    /// was photographed.
+    private var takenQuad: SpineQuad?
 
     // MARK: - Session
     //
@@ -121,8 +143,9 @@ final class SpineCameraController: NSObject, ObservableObject {
 
     // MARK: - Capture
 
-    func capture() async throws -> Data {
+    func capture() async throws -> SpineCapture {
         guard box.isRunning else { throw CaptureError.noImage }
+        takenQuad = detected
         return try await withCheckedThrowingContinuation { continuation in
             completion = { continuation.resume(with: $0) }
             box.capture(delegate: self)
@@ -147,17 +170,17 @@ extension SpineCameraController: AVCapturePhotoCaptureDelegate {
                 finish?(.failure(CaptureError.noImage))
                 return
             }
-            guard let cropped = crop(image) else {
-                finish?(.failure(CaptureError.cropFailed))
-                return
+            do {
+                finish?(.success(try prepare(image)))
+            } catch {
+                finish?(.failure(error))
             }
-            finish?(.success(cropped))
         }
     }
 }
 
 extension SpineCameraController {
-    /// Crop to the guide, then shrink to what a spine on a shelf actually needs.
+    /// Turn a raw capture into a photo plus the crop it produced.
     ///
     /// The photo is normalised to `.up` first. A capture from the back camera in
     /// portrait arrives as a landscape pixel buffer with an EXIF rotation, so its
@@ -166,27 +189,43 @@ extension SpineCameraController {
     /// `metadataOutputRectConverted` and an axis swap, and got it 90° wrong: the
     /// result was a wide landscape sliver where a spine should be. Baking the
     /// rotation in makes the two spaces the same and the question disappears.
-    func crop(_ image: UIImage) -> Data? {
-        let upright = image.normalisedUp()
-        guard let cgImage = upright.cgImage else { return nil }
+    func prepare(_ image: UIImage) throws -> SpineCapture {
+        let photo = image.limited(toLongestEdge: SpineCrop.editingEdge)
+        guard let quad = capturedQuad(imageSize: photo.size),
+              let crop = Self.extract(quad: quad, from: photo)
+        else { throw CaptureError.cropFailed }
+        return SpineCapture(photo: photo, quad: quad, crop: crop)
+    }
 
-        // A detected spine is rarely perfectly parallel to the phone, so it
-        // arrives as a slight trapezium. Straightening it keeps the background
-        // out of the corners, which cropping its bounding box would not.
-        if let quad = detected,
-           let straightened = SpinePerspective.straighten(CIImage(cgImage: cgImage), quad: quad),
-           let rendered = Self.render(straightened) {
-            return Self.shrink(rendered)
-        }
-
-        let pixelSize = CGSize(width: cgImage.width, height: cgImage.height)
+    /// What the shutter kept: the spine the detector had found, or — when it
+    /// found nothing — the guide the user lined the book up in.
+    ///
+    /// Either way it comes back as four corners rather than a rectangle, because
+    /// corners are what can be dragged afterwards. That matters most in exactly
+    /// the case where nothing was detected: the guide is then a guess, and a
+    /// guess the user can correct is worth far more than one they can't.
+    private func capturedQuad(imageSize: CGSize) -> SpineQuad? {
+        if let takenQuad { return takenQuad }
         guard let rect = SpineCrop.cropRect(
             guide: guideRect,
             previewSize: previewSize,
-            imageSize: pixelSize
-        ), let cut = cgImage.cropping(to: rect) else { return nil }
+            imageSize: imageSize
+        ) else { return nil }
+        return SpineQuad(pixelRect: rect, in: imageSize)
+    }
 
-        return Self.shrink(UIImage(cgImage: cut, scale: 1, orientation: .up))
+    /// Pull a quad out of a photo and square it up.
+    ///
+    /// The single route from a photo to a spine, so an automatic crop and one the
+    /// user dragged into place can't come out looking different. A book is rarely
+    /// held perfectly parallel to the phone, so even the automatic case is a
+    /// slight trapezium — straightening keeps the background out of the corners,
+    /// which cropping a bounding box would not.
+    nonisolated static func extract(quad: SpineQuad, from photo: UIImage) -> UIImage? {
+        guard let cgImage = photo.normalisedUp().cgImage,
+              let straightened = SpinePerspective.straighten(CIImage(cgImage: cgImage), quad: quad)
+        else { return nil }
+        return render(straightened)
     }
 
     /// Down to `SpineCrop.storedSize` and JPEG.
@@ -194,7 +233,7 @@ extension SpineCameraController {
     /// A shelf draws a spine about 40pt wide, so there is nothing to see past a
     /// few hundred pixels — and a few hundred full-resolution photographs would
     /// be hundreds of megabytes of the user's storage for no visible difference.
-    static func shrink(_ image: UIImage) -> Data? {
+    nonisolated static func shrink(_ image: UIImage) -> Data? {
         let target = SpineCrop.storedSize(for: image.size)
         let format = UIGraphicsImageRendererFormat.default()
         format.scale = 1
@@ -315,7 +354,7 @@ struct QuadShape: Shape {
     }
 }
 
-private extension View {
+extension View {
     /// Cuts `mask` *out* of the receiver. SwiftUI's `.mask` keeps what's inside;
     /// the dimming needs the opposite.
     func reverseMask<Mask: View>(@ViewBuilder _ mask: () -> Mask) -> some View {
@@ -463,12 +502,38 @@ extension UIImage {
             draw(in: CGRect(origin: .zero, size: size))
         }
     }
+
+    /// The same picture upright, and no larger than `edge` on its longest side.
+    ///
+    /// A 12MP capture is about 48MB as a bitmap, and holding one of those while
+    /// the user nudges four handles around it is how a camera screen gets killed
+    /// for memory. Nothing visible is lost: a spine is stored a few hundred
+    /// pixels tall, so even a crop from one corner of this has more detail than
+    /// a shelf can show.
+    func limited(toLongestEdge edge: Double) -> UIImage {
+        let longest = max(size.width, size.height)
+        guard longest > edge, longest > 0 else { return normalisedUp() }
+
+        let scale = edge / longest
+        let target = CGSize(
+            width: max(1, (size.width * scale).rounded()),
+            height: max(1, (size.height * scale).rounded())
+        )
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        format.opaque = true
+        // `draw(in:)` applies the EXIF orientation, so this normalises as well
+        // as shrinks — which is the whole point of doing it in one pass.
+        return UIGraphicsImageRenderer(size: target, format: format).image { _ in
+            draw(in: CGRect(origin: .zero, size: target))
+        }
+    }
 }
 
 
 extension SpineCameraController {
     /// Core Image is lazy; this is where the work actually happens.
-    static func render(_ image: CIImage) -> UIImage? {
+    nonisolated static func render(_ image: CIImage) -> UIImage? {
         let context = CIContext(options: [.useSoftwareRenderer: false])
         guard let cg = context.createCGImage(image, from: image.extent) else { return nil }
         return UIImage(cgImage: cg, scale: 1, orientation: .up)
