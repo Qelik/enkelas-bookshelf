@@ -374,6 +374,663 @@
         assert(!T.badgeFactsFrom(lone, []).fullWeekend, "a Saturday and an unrelated Sunday is not a weekend");
       });
 
+      // --- should-I-buy verdict ---------------------------------------------
+      // The answer you get standing in a shop, where a wrong one costs money.
+      // Same scenarios as the iOS core's ShelfVerdictTests, on the same note
+      // ids, so the two clients can't quietly disagree about whether she
+      // already owns the book in her hand.
+      function vBook(o) {
+        return Object.assign({
+          id: "b", title: "", author: "", status: "want", owned: false, isbn: "",
+          seriesName: "", seriesNumber: null, rating: null, format: "physical",
+          totalPages: 300, location: "", lentTo: "", dnfReason: "", logs: [],
+        }, o);
+      }
+      function vDoc(title, author) { return { title: title, author_name: author ? [author] : undefined }; }
+      function noteIds(v) { return v.notes.map(function (n) { return n.id; }); }
+      function note(v, id) { return v.notes.filter(function (n) { return n.id === id; })[0]; }
+      function hasNote(v, id) { return !!note(v, id); }
+
+      test("a book you own is recognised by its ISBN alone", function () {
+        // The offline case, and the one that matters most: shop signal is
+        // terrible, and "do I already have this" needs no lookup.
+        var v = T.shelfVerdict("9780441013593", null, "", [vBook({ id: "b1", title: "Dune", owned: true, isbn: "9780441013593" })]);
+        eq(v.outcome, "owned", "owned");
+        eq(v.matchedBookId, "b1", "matched the right book");
+        eq(v.headline, "You own this", "headline");
+      });
+
+      test("an ISBN-10 on the shelf matches the ISBN-13 on the barcode", function () {
+        var v = T.shelfVerdict("9782070516452", null, "", [vBook({ id: "b1", title: "Le petit prince", owned: true, isbn: "2070516458" })]);
+        eq(v.outcome, "owned", "a 10 and its 13 are the same book");
+      });
+
+      test("an ISBN-less shelf still matches on the title the catalogue reports", function () {
+        // What a Goodreads import looks like: no ISBNs at all.
+        var v = T.shelfVerdict("9780441013593", vDoc("Dune"), "", [vBook({ id: "b1", title: "Dune (Dune, #1): 50th Anniversary", owned: true })]);
+        eq(v.outcome, "owned", "matched on title");
+      });
+
+      test("a book on your list but not at home is a different answer from owning it", function () {
+        var v = T.shelfVerdict("9780441013593", vDoc("Dune"), "", [vBook({ id: "b1", title: "Dune", status: "want" })]);
+        eq(v.outcome, "shelf", "on the shelves, not owned");
+        eq(v.status, "want", "which shelf");
+        assert(hasNote(v, "not-owned"), "says you have no copy");
+      });
+
+      test("a book you abandoned says so, with the reason you gave", function () {
+        var v = T.shelfVerdict("9780441013593", vDoc("Dune"), "", [vBook({ id: "b1", title: "Dune", status: "dnf", dnfReason: "Too slow" })]);
+        eq(v.headline, "You set this one aside", "headline");
+        assert(v.detail.indexOf("Too slow") > -1, "repeats the reason back");
+      });
+
+      test("nothing matching is a clear yes, and the ISBN is shown back when offline", function () {
+        var v = T.shelfVerdict("9780441013593", vDoc("Piranesi", "Susanna Clarke"), "", []);
+        eq(v.outcome, "new", "new");
+        eq(v.headline, "Not on your shelves", "headline");
+
+        var offline = T.shelfVerdict("9780441013593", null, "", []);
+        assert(offline.title.indexOf("978-0-441-01359-3") > -1, "formatted ISBN stands in for a title");
+      });
+
+      test("owning the audiobook isn't a reason not to buy the paperback", function () {
+        var v = T.shelfVerdict("9780441013593", null, "", [vBook({ id: "b1", title: "Dune", owned: true, isbn: "9780441013593", format: "audio" })]);
+        assert(hasNote(v, "format"), "says which format you have");
+        assert(note(v, "format").text.indexOf("audiobook") > -1, "names it");
+      });
+
+      test("a copy that's lent out is flagged, because it isn't on your shelf", function () {
+        var v = T.shelfVerdict("9780441013593", null, "", [vBook({ id: "b1", title: "Dune", owned: true, isbn: "9780441013593", lentTo: "Ana" })]);
+        eq(note(v, "lent").tone, "warning", "a warning, not a neutral aside");
+        assert(note(v, "lent").text.indexOf("Ana") > -1, "names who has it");
+      });
+
+      test("where the copy lives is repeated back, since that's why you're unsure", function () {
+        var v = T.shelfVerdict("9780441013593", null, "", [vBook({ id: "b1", title: "Dune", owned: true, isbn: "9780441013593", location: "bedroom shelf" })]);
+        eq(note(v, "location").text, "bedroom shelf", "the location, verbatim");
+      });
+
+      test("a series title in brackets is understood", function () {
+        var mistborn = [
+          vBook({ id: "b1", title: "Mistborn", status: "finished", owned: true, seriesName: "Mistborn", seriesNumber: 1 }),
+          vBook({ id: "b2", title: "The Well of Ascension", status: "want", owned: true, seriesName: "Mistborn", seriesNumber: 2 }),
+        ];
+        var v = T.shelfVerdict("9780441013593", vDoc("The Hero of Ages (Mistborn, #3)"), "", mistborn);
+        eq(v.seriesNumber, 3, "read #3 off the title");
+        // A parenthetical of its own is not a series.
+        var plain = T.shelfVerdict("9780441013593", vDoc("Dune (Illustrated Edition)"), "", []);
+        eq(plain.seriesName, "", "an edition note is not a series");
+      });
+
+      test("buying book three while book two is unread is the warning worth having", function () {
+        var v = T.shelfVerdict("9780441013593", vDoc("The Hero of Ages (Mistborn, #3)"), "", [
+          vBook({ id: "b1", title: "Mistborn", status: "finished", owned: true, seriesName: "Mistborn", seriesNumber: 1 }),
+          vBook({ id: "b2", title: "The Well of Ascension", status: "want", owned: true, seriesName: "Mistborn", seriesNumber: 2 }),
+        ]);
+        eq(v.outcome, "new", "not on the shelves");
+        assert(hasNote(v, "series-gap"), "warns about reading order");
+        assert(note(v, "series-gap").text.indexOf("#2") > -1, "names the one you skipped");
+        assert(note(v, "series").text.indexOf("You have 2 from Mistborn") > -1, "counts what you have");
+      });
+
+      test("a series read in order gets no scolding", function () {
+        var v = T.shelfVerdict("9780441013593", vDoc("The Hero of Ages (Mistborn, #3)"), "", [
+          vBook({ id: "b1", title: "Mistborn", status: "finished", owned: true, seriesName: "Mistborn", seriesNumber: 1 }),
+          vBook({ id: "b2", title: "The Well of Ascension", status: "finished", owned: true, seriesName: "Mistborn", seriesNumber: 2 }),
+        ]);
+        assert(!hasNote(v, "series-gap"), "caught up, so no warning");
+        assert(hasNote(v, "series-next"), "told it's the next one instead");
+      });
+
+      test("a series string from the edition record is understood too", function () {
+        // A series string already says it's a series, so a bare trailing number
+        // is safe here — unlike a title, where "Fahrenheit 451" is not book 451.
+        eq(T.parseSeriesString("The Mistborn Saga #3"), { name: "The Mistborn Saga", number: 3 }, "numbered");
+        eq(T.parseSeriesString("The Kingkiller Chronicle"), { name: "The Kingkiller Chronicle", number: null }, "unnumbered");
+        eq(T.parseSeriesString(""), null, "nothing from nothing");
+      });
+
+      test("the catalogue's name for a series matches the reader's", function () {
+        // The case that actually happens: Open Library files it under "The
+        // Mistborn Saga" and the shelf calls it "Mistborn".
+        assert(T.seriesMatches("The Mistborn Saga", "Mistborn"), "publisher vs reader");
+        assert(T.seriesMatches("The Kingkiller Chronicle", "Kingkiller Chronicle"), "leading 'The'");
+        assert(!T.seriesMatches("Mistborn", "Discworld"), "different series");
+        assert(!T.seriesMatches("", "Mistborn"), "nothing matches nothing");
+      });
+
+      test("the reading-order warning fires on a series only the edition record named", function () {
+        // The real Hero of Ages case: the title carries no series tail, so
+        // without the edition string there is no warning at all.
+        var v = T.shelfVerdict("9780765316899", vDoc("The Hero of Ages", "Brandon Sanderson"), "The Mistborn Saga #3", [
+          vBook({ id: "b1", title: "Mistborn", status: "finished", owned: true, seriesName: "Mistborn", seriesNumber: 1 }),
+          vBook({ id: "b2", title: "The Well of Ascension", status: "want", owned: true, seriesName: "Mistborn", seriesNumber: 2 }),
+        ]);
+        assert(hasNote(v, "series-gap"), "warned");
+        assert(note(v, "series").text.indexOf("from Mistborn") > -1, "named the way she files it");
+        eq(v.seriesNumber, 3, "instalment number carried out");
+      });
+
+      test("giving up on an author twice is said out loud", function () {
+        var v = T.shelfVerdict("9780441013593", vDoc("Perdido Street Station", "China Miéville"), "", [
+          vBook({ id: "b1", title: "One", author: "China Miéville", status: "dnf" }),
+          vBook({ id: "b2", title: "Two", author: "China Miéville", status: "dnf" }),
+        ]);
+        assert(note(v, "author-dnf").text.indexOf("2 of their books") > -1, "counts them");
+        eq(note(v, "author-dnf").tone, "warning", "a warning");
+      });
+
+      test("an author you love is worth knowing about too", function () {
+        var v = T.shelfVerdict("9780441013593", vDoc("Piranesi", "Susanna Clarke"), "", [
+          vBook({ id: "b1", title: "One", author: "Susanna Clarke", status: "finished", rating: 5 }),
+          vBook({ id: "b2", title: "Two", author: "Susanna Clarke", status: "finished", rating: 4 }),
+        ]);
+        assert(note(v, "author-read").text.indexOf("4.5★") > -1, "averages the ratings");
+        eq(note(v, "author-read").tone, "good", "in the book's favour");
+      });
+
+      test("an author is matched on surname, because catalogues spell names differently", function () {
+        var v = T.shelfVerdict("9780441013593", vDoc("The Wise Man's Fear", "Patrick Rothfuss"), "", [
+          vBook({ id: "b1", title: "One", author: "Rothfuss", status: "finished", rating: 5 }),
+          vBook({ id: "b2", title: "Two", author: "Rothfuss", status: "finished", rating: 5 }),
+        ]);
+        assert(hasNote(v, "author-read"), "surname was enough");
+      });
+
+      test("the book being scanned is not counted as its own author history", function () {
+        // "You've finished 1 by them" about the book in your hand is not a fact.
+        var v = T.shelfVerdict("9780441013593", null, "", [
+          vBook({ id: "b1", title: "Piranesi", author: "Susanna Clarke", status: "finished", isbn: "9780441013593", rating: 5 }),
+        ]);
+        assert(!hasNote(v, "author-read"), "excluded itself");
+      });
+
+      test("the unread pile is mentioned only when the book is genuinely new", function () {
+        var pile = [];
+        for (var i = 1; i <= 6; i++) pile.push(vBook({ id: "p" + i, title: "Pile " + i, status: "want", owned: true }));
+        var isNew = T.shelfVerdict("9780441013593", vDoc("Piranesi"), "", pile);
+        assert(note(isNew, "pile").text.indexOf("6 books") > -1, "counts the pile");
+
+        // Holding a book you already own, the pile is scolding — the answer is
+        // already "put it back".
+        pile.push(vBook({ id: "own", title: "Piranesi", owned: true, isbn: "9780441013593" }));
+        assert(!hasNote(T.shelfVerdict("9780441013593", vDoc("Piranesi"), "", pile), "pile"), "silent when you own it");
+      });
+
+      // --- spine crop geometry ----------------------------------------------
+      // Transcribed from the iOS core's SpineCrop / SpineManualCrop, and these
+      // are the same cases its SpinePhotoTests and SpineManualCropTests pin
+      // down. This is the arithmetic that fails *quietly* — a crop rotated by
+      // 90°, a landscape sliver where a spine should be — so it gets the same
+      // scrutiny on both clients.
+      var S = T.Spines;
+      function upright(x, y, w, h) { return S.quadFromRect({ x: x, y: y, w: w, h: h }); }
+      function near(a, b, slack, msg) { assert(Math.abs(a - b) <= slack, (msg || "") + " — expected ~" + b + ", got " + a); }
+      function quadAspect(q, image) { var s = S.quadPixelSize(q, image); return s.w / s.h; }
+
+      test("the guide is spine-shaped and centred", function () {
+        var g = S.guideRect({ w: 393, h: 700 });
+        near(g.w / g.h, S.SPINE_ASPECT, 0.001, "spine-shaped");
+        near(g.x + g.w / 2, 393 / 2, 0.001, "centred across");
+        near(g.y + g.h / 2, 700 / 2, 0.001, "centred down");
+      });
+
+      test("a short wide window still gets a guide that fits", function () {
+        // A landscape phone, or a desktop window: the height limit isn't the
+        // binding one and an unconstrained guide would run off the sides.
+        var g = S.guideRect({ w: 900, h: 200 });
+        assert(g.w <= 900 && g.h <= 200 * 1.0001 || g.w <= 900 * 0.9 + 0.001, "stays inside the window's width");
+        near(g.w / g.h, S.SPINE_ASPECT, 0.001, "still spine-shaped");
+      });
+
+      test("a zero-sized preview doesn't produce a nonsense guide", function () {
+        eq(S.guideRect({ w: 0, h: 0 }), { x: 0, y: 0, w: 0, h: 0 }, "nothing from nothing");
+      });
+
+      test("the default crop is spine-shaped in the photo, not in normalised space", function () {
+        // Normalised space is square, so a quad that *looks* spine-shaped by its
+        // own numbers is the wrong shape once it's back in a 3:4 photo.
+        // Measuring in pixels is the only assertion that catches that.
+        var photo = { w: 3024, h: 4032 };
+        var q = S.centredQuad(photo.w / photo.h);
+        near(quadAspect(q, photo), S.SPINE_ASPECT, 0.01, "spine-shaped in pixels");
+        var box = S.quadBounds(q);
+        near(box.x + box.w / 2, 0.5, 0.001, "centred across");
+        near(box.y + box.h / 2, 0.5, 0.001, "centred down");
+        assert(S.isUsable(q), "usable");
+      });
+
+      test("a photo narrower than a spine still gets a usable crop", function () {
+        // A crop out of a panorama, or a tall strip: width becomes the binding
+        // limit and an unconstrained quad would run off both sides.
+        var q = S.centredQuad(0.08);
+        var box = S.quadBounds(q);
+        assert(S.isUsable(q), "usable");
+        assert(box.x >= 0 && box.x + box.w <= 1, "inside horizontally");
+        assert(box.y + box.h <= 1, "inside vertically");
+      });
+
+      test("a zero aspect doesn't produce a nonsense quad", function () {
+        // The first layout pass, or a photo that failed to decode its size.
+        assert(S.isUsable(S.centredQuad(0)), "still usable");
+      });
+
+      test("the photo is fitted, so every part of it can be reached", function () {
+        // Aspect-fit, unlike the viewfinder: a corner can only be dragged onto
+        // something that's actually on screen, and a missed spine is often at
+        // the edge of the frame.
+        var f = S.fittedRect(3 / 4, { w: 393, h: 700 });
+        assert(f.w <= 393.5 && f.h <= 700.5, "inside the container");
+        near(f.w / f.h, 3 / 4, 0.001, "aspect kept");
+        var wide = S.fittedRect(3 / 1, { w: 400, h: 800 });
+        near(wide.w, 400, 0.001, "a wide photo is limited by width");
+        eq(S.fittedRect(3 / 4, { w: 0, h: 0 }), { x: 0, y: 0, w: 0, h: 0 }, "a zero container refuses");
+      });
+
+      test("placing a point and normalising it back is a round trip", function () {
+        var f = { x: 20, y: 50, w: 200, h: 400 };
+        var p = { x: 0.3, y: 0.7 };
+        var back = S.normalise(S.place(p, f), f);
+        near(back.x, p.x, 1e-9, "x");
+        near(back.y, p.y, 1e-9, "y");
+      });
+
+      test("the placed quad keeps its corners in order", function () {
+        var f = { x: 20, y: 50, w: 200, h: 400 };
+        var placed = S.placeQuad(upright(0.25, 0.1, 0.5, 0.8), f);
+        eq(placed.tl, { x: 70, y: 90 }, "top left");
+        eq(placed.br, { x: 170, y: 410 }, "bottom right");
+        assert(placed.tl.y < placed.bl.y, "top stays above bottom");
+        assert(placed.tl.x < placed.tr.x, "left stays left of right");
+      });
+
+      test("a touch near a handle grabs it, and one in open space grabs nothing", function () {
+        var f = { x: 0, y: 0, w: 400, h: 800 };
+        var q = upright(0.25, 0.25, 0.5, 0.5);   // 100,200 … 300,600
+        eq(S.cornerNear({ x: 108, y: 210 }, q, f, 44), "tl", "top left");
+        eq(S.cornerNear({ x: 295, y: 590 }, q, f, 44), "br", "bottom right");
+        eq(S.cornerNear({ x: 200, y: 400 }, q, f, 44), null, "open space grabs nothing");
+      });
+
+      test("with two handles under the thumb, the nearer one wins", function () {
+        // A thin spine puts the left and right handles within one finger of each
+        // other. Picking the first match rather than the closest makes the wrong
+        // corner jump, which reads as the crop fighting back.
+        var f = { x: 0, y: 0, w: 400, h: 800 };
+        var thin = upright(0.45, 0.2, 0.06, 0.6);   // x: 180 … 204
+        eq(S.cornerNear({ x: 202, y: 162 }, thin, f, 44), "tr", "right handle");
+        eq(S.cornerNear({ x: 182, y: 162 }, thin, f, 44), "tl", "left handle");
+      });
+
+      test("a corner follows the finger, and only that corner", function () {
+        var q = upright(0.3, 0.2, 0.3, 0.6);
+        var moved = S.movingCorner(q, "tl", { x: 0.1, y: 0.05 });
+        eq(moved.tl, { x: 0.1, y: 0.05 }, "moved");
+        eq(moved.tr, q.tr, "top right stayed");
+        eq(moved.bl, q.bl, "bottom left stayed");
+      });
+
+      test("a corner dragged past the photo's edge stops at the edge", function () {
+        var q = upright(0.3, 0.2, 0.3, 0.6);
+        var moved = S.movingCorner(q, "tl", { x: -0.4, y: -0.9 });
+        eq(moved.tl, { x: 0, y: 0 }, "clamped into the photo");
+      });
+
+      test("a corner dragged past its neighbours is refused, not folded", function () {
+        // A bow-tie is what a perspective warp renders as a smear. Refusing
+        // outright rather than clamping is deliberate: a handle that stops dead
+        // reads as a limit, one that slides off elsewhere reads as a bug.
+        var q = upright(0.3, 0.2, 0.3, 0.6);
+        eq(S.movingCorner(q, "tl", { x: 0.95, y: 0.95 }), q, "unchanged");
+        // Onto its neighbour is just as degenerate.
+        eq(S.movingCorner(q, "tl", { x: q.tr.x, y: q.tr.y }), q, "unchanged");
+      });
+
+      test("a legitimate tilt is allowed — books are not held square", function () {
+        var q = upright(0.35, 0.15, 0.3, 0.7);
+        var tilted = S.movingCorner(q, "tl", { x: 0.30, y: 0.19 });
+        assert(tilted !== q, "a real tilt goes through");
+        assert(S.isUsable(tilted), "and is still usable");
+      });
+
+      test("the whole crop can be dragged, keeping its shape", function () {
+        var q = upright(0.3, 0.2, 0.2, 0.5);
+        var moved = S.offsetQuad(q, 0.1, 0.1);
+        near(moved.tl.x, 0.4, 1e-9, "moved across");
+        near(moved.tl.y, 0.3, 1e-9, "moved down");
+        near(S.shortestSide(moved), S.shortestSide(q), 1e-9, "shape kept");
+      });
+
+      test("dragging the crop off the photo stops it at the edge", function () {
+        // Clamped rather than refused, unlike a corner: dragging a thing until
+        // it stops against the edge is what dragging anything does.
+        var q = upright(0.3, 0.2, 0.2, 0.5);
+        var far = S.offsetQuad(q, 5, 5);
+        var box = S.quadBounds(far);
+        near(box.x + box.w, 1, 1e-9, "flush right");
+        near(box.y + box.h, 1, 1e-9, "flush bottom");
+        var back = S.offsetQuad(q, -5, -5);
+        var backBox = S.quadBounds(back);
+        near(backBox.x, 0, 1e-9, "flush left");
+        near(backBox.y, 0, 1e-9, "flush top");
+      });
+
+      test("convexity tells a shape from a fold", function () {
+        assert(S.isConvex(upright(0.2, 0.2, 0.5, 0.5)), "a rectangle is convex");
+        // Swapped corners: a bow-tie.
+        var bow = upright(0.2, 0.2, 0.5, 0.5);
+        var folded = { tl: bow.tr, tr: bow.tl, br: bow.br, bl: bow.bl };
+        assert(!S.isConvex(folded), "a bow-tie is not");
+        // Three in a line is no longer a shape either.
+        assert(!S.isConvex({ tl: { x: 0, y: 0 }, tr: { x: 0.5, y: 0 }, br: { x: 1, y: 0 }, bl: { x: 0, y: 1 } }), "collinear is not");
+      });
+
+      test("a normalised rect maps onto the image, and one off it is refused", function () {
+        eq(S.pixelRect({ x: 0.25, y: 0.5, w: 0.5, h: 0.25 }, { w: 400, h: 800 }), { x: 100, y: 400, w: 200, h: 200 }, "mapped");
+        // Straying outside is clamped, not refused — a guide touching the edge
+        // rounds to fractionally past 1.
+        var clamped = S.pixelRect({ x: -0.1, y: -0.1, w: 0.5, h: 0.5 }, { w: 400, h: 800 });
+        eq([clamped.x, clamped.y], [0, 0], "clamped to the origin");
+        // Entirely off it is a capture that would silently do nothing.
+        eq(S.pixelRect({ x: 2, y: 2, w: 0.5, h: 0.5 }, { w: 400, h: 800 }), null, "refused");
+        eq(S.pixelRect({ x: 0, y: 0, w: 1, h: 1 }, { w: 0, h: 0 }), null, "a zero image refuses");
+      });
+
+      test("a portrait preview of a portrait photo sees a centred window", function () {
+        // object-fit: cover means the preview is a centred window onto the
+        // frame, which is why the guide's coordinates mean nothing against the
+        // whole photo.
+        var v = S.visibleRect({ w: 3024, h: 4032 }, { w: 393, h: 380 });
+        near(v.x + v.w / 2, 3024 / 2, 0.5, "centred across");
+        near(v.y + v.h / 2, 4032 / 2, 0.5, "centred down");
+        assert(v.w <= 3024.5 && v.h <= 4032.5, "inside the frame");
+        near(v.w / v.h, 393 / 380, 0.001, "the preview's aspect");
+      });
+
+      test("the crop stays spine-shaped, which is the bug that shipped", function () {
+        // The original bug: cropping to the guide's *screen* rect against the
+        // full frame produced a landscape sliver where a spine should be.
+        var preview = { w: 393, h: 380 };
+        var image = { w: 3024, h: 4032 };
+        var r = S.cropRect(S.guideRect(preview), preview, image);
+        assert(r, "produced a crop");
+        near(r.w / r.h, S.SPINE_ASPECT, 0.02, "spine-shaped, not landscape");
+      });
+
+      test("the crop lands where the guide was, and off-centre stays off-centre", function () {
+        var preview = { w: 393, h: 380 };
+        var image = { w: 3024, h: 4032 };
+        var centre = S.cropRect(S.guideRect(preview), preview, image);
+        near(centre.x + centre.w / 2, image.w / 2, 2, "centred guide, centred crop");
+
+        var guide = S.guideRect(preview);
+        var left = S.cropRect({ x: 10, y: guide.y, w: guide.w, h: guide.h }, preview, image);
+        assert(left.x + left.w / 2 < image.w / 2, "a guide to the left crops to the left");
+      });
+
+      test("a zero-sized preview refuses instead of dividing by zero", function () {
+        eq(S.cropRect({ x: 0, y: 0, w: 10, h: 10 }, { w: 0, h: 0 }, { w: 100, h: 100 }), null, "refused");
+      });
+
+      test("the guide the user framed becomes a crop whose corners can be dragged", function () {
+        // The handoff that makes "it didn't get it, let me fix it by hand"
+        // possible at all: whatever the shutter kept arrives as four corners in
+        // the photo's own space.
+        var preview = { w: 393, h: 380 };
+        var image = { w: 3024, h: 4032 };
+        var r = S.cropRect(S.guideRect(preview), preview, image);
+        var q = S.quadFromRect({ x: r.x / image.w, y: r.y / image.h, w: r.w / image.w, h: r.h / image.h });
+        assert(S.isUsable(q), "usable");
+        var box = S.quadBounds(q);
+        near(box.x * image.w + box.w * image.w / 2, r.x + r.w / 2, 1, "same region");
+        near(quadAspect(q, image), S.SPINE_ASPECT, 0.02, "same shape");
+      });
+
+      test("a big crop is scaled down and a small one is left alone", function () {
+        // A shelf shows a spine about 40px wide, so there is nothing to gain
+        // past a few hundred — and enlarging a small crop wastes bytes on
+        // interpolation.
+        var big = S.storedSizeFor({ w: 600, h: 2700 });
+        eq(big.h, S.STORED_HEIGHT, "scaled to the stored height");
+        near(big.w / big.h, 600 / 2700, 0.01, "aspect kept");
+        var small = S.storedSizeFor({ w: 60, h: 270 });
+        eq([small.w, small.h], [60, 270], "left alone");
+        assert(S.storedSizeFor({ w: 0, h: 0 }).h === S.STORED_HEIGHT, "a zero crop falls back");
+      });
+
+      test("a tilted crop is measured along its own edges, not its bounding box", function () {
+        // The box of a rotated rectangle is fatter than the rectangle, so
+        // sizing from it would stretch every spine that wasn't held square.
+        var image = { w: 1000, h: 1000 };
+        var square = upright(0.4, 0.2, 0.1, 0.6);
+        var tilted = { tl: { x: 0.42, y: 0.2 }, tr: { x: 0.52, y: 0.22 }, br: { x: 0.50, y: 0.8 }, bl: { x: 0.40, y: 0.78 } };
+        near(S.quadPixelSize(square, image).w, 100, 0.001, "square measures its own width");
+        near(S.quadPixelSize(tilted, image).w, S.quadPixelSize(square, image).w, 3, "so does a tilted one");
+        assert(S.quadBounds(tilted).w * image.w > 110, "while its bounding box is wider");
+      });
+
+      // --- shelfie ----------------------------------------------------------
+      // Reading a shelf out of a photograph. Every rule here comes from a way a
+      // real spine fails to become a book — which is why the review step exists
+      // and why this logic is tested rather than eyeballed. Same cases as the
+      // iOS core's ShelfieTests.
+      var SH = T.Shelfie;
+      function shelfSpine(x, width, top, bottom) {
+        return T.Spines.quadFromRect({ x: x, y: top === undefined ? 0.1 : top,
+          w: width === undefined ? 0.05 : width,
+          h: (bottom === undefined ? 0.9 : bottom) - (top === undefined ? 0.1 : top) });
+      }
+      function midX(q) { var b = T.Spines.quadBounds(q); return b.x + b.w / 2; }
+
+      test("spines come back in reading order, not detector order", function () {
+        // The review list is checked against the real shelf by eye. In
+        // confidence order that comparison is impossible.
+        var found = SH.shelfieSpines([shelfSpine(0.6), shelfSpine(0.1), shelfSpine(0.35)]);
+        eq(found.length, 3, "all three kept");
+        var xs = found.map(midX);
+        eq(xs, xs.slice().sort(function (a, b) { return a - b; }), "left to right");
+      });
+
+      test("two detections of one spine become one book", function () {
+        // A detector routinely returns a spine and its own bottom half. Offering
+        // both means every book on the shelf appears twice in the review list.
+        var whole = shelfSpine(0.2, 0.06, 0.1, 0.9);
+        var half = shelfSpine(0.21, 0.05, 0.5, 0.9);
+        var found = SH.shelfieSpines([half, whole]);
+        eq(found.length, 1, "collapsed to one");
+        near(SH.longSide(found[0]), SH.longSide(whole), 1e-9, "the full spine survived, not the fragment");
+      });
+
+      test("books standing side by side stay separate", function () {
+        // The other half of the same rule: adjacent spines touch, and collapsing
+        // them would silently drop half the shelf.
+        var found = SH.shelfieSpines([
+          shelfSpine(0.20, 0.05), shelfSpine(0.25, 0.05), shelfSpine(0.30, 0.05),
+        ]);
+        eq(found.length, 3, "three books, three rows");
+      });
+
+      test("a shelf seen from a metre away still counts as spines", function () {
+        // The single-book detector wants 0.35 of the frame — tuned for one book
+        // held to the lens. Thirty books in shot are a fraction of that each.
+        var far = shelfSpine(0.3, 0.03, 0.4, 0.58);   // 0.18 of the frame tall
+        assert(SH.isPlausibleSpine(far), "a distant spine is still a spine");
+      });
+
+      test("the shelf edge and a poster are not books", function () {
+        var plank = T.Spines.quadFromRect({ x: 0.05, y: 0.8, w: 0.9, h: 0.04 });
+        assert(!SH.isPlausibleSpine(plank), "a horizontal plank is not a spine");
+        var poster = T.Spines.quadFromRect({ x: 0.2, y: 0.1, w: 0.5, h: 0.7 });
+        assert(!SH.isPlausibleSpine(poster), "a big square is not a spine");
+        var hair = T.Spines.quadFromRect({ x: 0.5, y: 0.1, w: 0.002, h: 0.8 });
+        assert(!SH.isPlausibleSpine(hair), "a shadow line is not a spine");
+      });
+
+      test("books lean, and a leaning book is still a book", function () {
+        var upright = shelfSpine(0.3, 0.05);
+        near(SH.tiltOf(upright), 0, 1e-9, "upright is zero tilt");
+        var leaning = { tl: { x: 0.36, y: 0.1 }, tr: { x: 0.41, y: 0.1 },
+                        br: { x: 0.32, y: 0.9 }, bl: { x: 0.27, y: 0.9 } };
+        assert(Math.abs(SH.tiltOf(leaning)) > 5, "a real lean");
+        assert(SH.isPlausibleSpine(leaning), "still offered");
+      });
+
+      test("the publisher's name is not the book", function () {
+        // Sending "PENGUIN" to a catalogue search returns a thousand books.
+        var read = SH.parseSpineText(["PENGUIN", "The Remains of the Day", "Kazuo Ishiguro"]);
+        eq(read.title, "The Remains of the Day", "title");
+        eq(read.author, "Kazuo Ishiguro", "author");
+        assert(read.lines.length > 0, "what was actually read is kept, so a person can check");
+      });
+
+      test("a publisher inside a title is left alone", function () {
+        eq(SH.parseSpineText(["The Penguin Book of English Verse"]).title, "The Penguin Book of English Verse", "not over-reached");
+      });
+
+      test("blurb furniture is dropped", function () {
+        var read = SH.parseSpineText(["A NOVEL", "WINNER OF THE BOOKER PRIZE", "Wolf Hall", "HILARY MANTEL", "4th Estate"]);
+        eq(read.usefulLines, ["Wolf Hall", "HILARY MANTEL"], "only the two that matter");
+        // "Wolf Hall" has a name's exact shape — two capitalised words, no
+        // articles. What separates them is that the author is caps-set.
+        eq(read.title, "Wolf Hall", "title");
+        eq(read.author, "HILARY MANTEL", "author");
+      });
+
+      test("when the title and the author can't be told apart, neither is claimed", function () {
+        // Both caps, both name-shaped. A confident wrong split sends the
+        // catalogue looking for a book by nobody; leaving it open sends both
+        // lines to a free-text search, which finds it either way round.
+        var read = SH.parseSpineText(["DARK MATTER", "BLAKE CROUCH"]);
+        eq(read.author, "", "no author claimed");
+        assert(SH.spineQuery(read).indexOf("DARK MATTER") > -1, "both lines go to the search");
+        assert(SH.spineQuery(read).indexOf("BLAKE CROUCH") > -1, "both lines go to the search");
+      });
+
+      test("an author is not mistaken for the title, however long their name", function () {
+        // The naive "longest line is the title" rule picks the author here, and
+        // then every search is for a person rather than a book.
+        var read = SH.parseSpineText(["Dune", "Frank Herbert"]);
+        eq(read.title, "Dune", "title");
+        eq(read.author, "Frank Herbert", "author");
+      });
+
+      test("a two-word title isn't handed over to the author", function () {
+        var read = SH.parseSpineText(["The Secret History", "Donna Tartt"]);
+        eq(read.title, "The Secret History", "the article rule keeps it a title");
+        eq(read.author, "Donna Tartt", "author");
+      });
+
+      test("ISBNs, prices and colophons are noise", function () {
+        var read = SH.parseSpineText(["9780141439518", "£9.99", "III", "Middlemarch", "George Eliot"]);
+        eq(read.title, "Middlemarch", "title");
+        eq(read.author, "George Eliot", "author");
+      });
+
+      test("a spine nothing could be read from says so rather than guessing", function () {
+        // Worn cloth, a shadow, a crop that missed. A confident wrong answer
+        // here is how a bulk import poisons a library.
+        var read = SH.parseSpineText(["|", "//", "8"]);
+        assert(SH.spineTextIsEmpty(read), "nothing usable");
+        eq(SH.spineQuery(read), "", "nothing to search for");
+        var candidate = { id: "c", quad: shelfSpine(0.1), text: read, match: null, decision: "undecided", duplicateOfId: null, cropUrl: "" };
+        assert(!SH.candidateIsUsable(candidate), "not worth offering");
+        eq(SH.candidateTitle(candidate), "Couldn't read this one", "says so on the row");
+      });
+
+      test("the search query carries both title and author when there is one", function () {
+        eq(SH.spineQuery(SH.parseSpineText(["Beloved", "Toni Morrison"])), "Beloved Toni Morrison", "both");
+      });
+
+      test("a book already on the shelf is recognised before it's added twice", function () {
+        // A shelfie of a bookcase you've already catalogued must offer to skip
+        // what you have, not double every title.
+        var mine = [{ id: "b1", title: "The Hobbit" }];
+        var same = { id: "c1", quad: shelfSpine(0.1), text: SH.parseSpineText(["HOBBIT", "TOLKIEN"]),
+                     match: null, decision: "undecided", duplicateOfId: null, cropUrl: "" };
+        eq(SH.existingBookMatching(same, mine).id, "b1", "matched across the missing article");
+        var other = { id: "c2", quad: shelfSpine(0.2), text: SH.parseSpineText(["Beloved", "Toni Morrison"]),
+                      match: null, decision: "undecided", duplicateOfId: null, cropUrl: "" };
+        eq(SH.existingBookMatching(other, mine), null, "a different book is not a duplicate");
+      });
+
+      test("titles match across articles, case, accents and punctuation", function () {
+        eq(SH.titleKey("The Hobbit"), SH.titleKey("HOBBIT,"), "article and punctuation");
+        eq(SH.titleKey("Émile"), SH.titleKey("emile"), "accents");
+        eq(SH.titleKey("Dune (Dune, #1)"), SH.titleKey("Dune"), "series tail");
+        assert(SH.titleKey("Beloved") !== SH.titleKey("Belated"), "and not everything matches everything");
+      });
+
+      // A synthetic shelf: n spines of `spineW` with `gap` between them, over a
+      // dark wall, with the plank below. `withText` prints a title down each
+      // spine — the case that matters, since lettering is what a naive seam
+      // finder mistakes for the joins between books.
+      function fakeShelf(n, spineW, gap, withText, edgeToEdge) {
+        var W = 1200, H = 800;
+        var c = document.createElement("canvas"); c.width = W; c.height = H;
+        var g = c.getContext("2d");
+        g.fillStyle = "#1b1410"; g.fillRect(0, 0, W, H);
+        var cols = ["#8a5a2b", "#3f5d78", "#a44b32", "#d8d2c2", "#4b6b45", "#7a5c86", "#2f6f72", "#8c6d1f"];
+        var titles = ["DUNE", "BELOVED", "MIDDLEMARCH", "PIRANESI", "WOLF HALL", "THE HOBBIT", "EMMA", "PERSUASION"];
+        var start = edgeToEdge ? 0 : 30;
+        for (var i = 0; i < n; i++) {
+          var x = start + i * (spineW + gap);
+          g.fillStyle = cols[i % cols.length];
+          g.fillRect(x, 90, spineW, 600);
+          if (withText) {
+            g.save(); g.translate(x + spineW / 2, 640); g.rotate(-Math.PI / 2);
+            g.fillStyle = "#fdf6e8"; g.font = "bold " + Math.round(spineW * 0.3) + "px serif";
+            g.fillText(titles[i % 8], 0, Math.round(spineW * 0.1)); g.restore();
+          }
+        }
+        g.fillStyle = "#3a2a1c"; g.fillRect(0, 690, W, 110);
+        return c;
+      }
+
+      test("the seam finder counts the books on a shelf", function () {
+        // Not a port — iOS asks Vision for rectangles, which the browser has no
+        // equivalent of. Synthetic shelves with a known number of books are the
+        // only way to know this replacement actually finds them.
+        eq(SH.findSpines(fakeShelf(6, 160, 25, true)).length, 6, "six fat spines with titles on them");
+        eq(SH.findSpines(fakeShelf(6, 160, 25, false)).length, 6, "and six blank ones");
+        eq(SH.findSpines(fakeShelf(12, 80, 15, true)).length, 12, "twelve thin ones");
+        eq(SH.findSpines(fakeShelf(8, 120, 20, true)).length, 8, "eight medium ones");
+      });
+
+      test("lettering down a spine is not read as more books", function () {
+        // The bug this replaced: scoring a column by how *strong* its edges are
+        // means the stack of letter strokes down a title out-totals the join
+        // between two books, and every book gets split at its own lettering.
+        // Six spines came back as fifteen. Scoring by how *continuous* the edge
+        // is — a seam runs the shelf's height, a letter stroke doesn't — is what
+        // fixed it, so a titled shelf and a blank one must agree.
+        var titled = SH.findSpines(fakeShelf(6, 160, 25, true)).length;
+        var blank = SH.findSpines(fakeShelf(6, 160, 25, false)).length;
+        eq(titled, blank, "the titles made no difference");
+      });
+
+      test("spines come back in reading order and spine-shaped", function () {
+        var found = SH.findSpines(fakeShelf(8, 120, 20, true));
+        var xs = found.map(midX);
+        eq(xs, xs.slice().sort(function (a, b) { return a - b; }), "left to right");
+        assert(found.every(function (q) { return SH.aspectOf(q) < SH.MAX_ASPECT; }), "all spine-shaped");
+      });
+
+      test("a shelf running off the frame over-offers rather than losing a book", function () {
+        // The outermost book has only one seam of its own; the frame supplies
+        // the other. Erring towards an extra row is the right way round — the
+        // review list is there to throw one away, and a missing book is silent.
+        var found = SH.findSpines(fakeShelf(6, 180, 20, true, true)).length;
+        assert(found >= 6, "no book was lost, got " + found);
+        assert(found <= 8, "and it didn't run away, got " + found);
+      });
+
+      test("a photo with nothing shelf-like in it finds nothing rather than noise", function () {
+        var W = 400, H = 300;
+        var c = document.createElement("canvas"); c.width = W; c.height = H;
+        var g = c.getContext("2d"); g.fillStyle = "#8a8a8a"; g.fillRect(0, 0, W, H);
+        eq(SH.findSpines(c).length, 0, "a flat wall is not a shelf");
+      });
+
       // --- derived-value cache -----------------------------------------------
       // Heavy derivations (streaks, page totals, badges) are cached per data
       // epoch so one render pass computes each once. The cache must be exact:

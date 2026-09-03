@@ -4,6 +4,8 @@
  */
 
 import { EReader, initReader } from "./reader.js";
+import * as Spines from "./spines.js";
+import * as Shelfie from "./shelfie.js";
 import type { AppState, Auth, Book, BookStatus, ChartItem, Club, ClubComment, ClubMember, OLDoc, ReadingLog, RecRow, ShelfObject, SyncStatus } from "./types.js";
 
 // ---------------------------------------------------------------------------
@@ -18,7 +20,7 @@ const LASTEXPORT_KEY = "enkelas-last-export";
 const BACKUPNAG_KEY = "enkelas-backup-nag";
 const CONFLICTLOG_KEY = "enkelas-conflict-log";
 const SCHEMA_VERSION = 1;
-const APP_VERSION = "2026.09.03"; // bump alongside the sw.js CACHE version on each release
+const APP_VERSION = "2026.09.03b"; // bump alongside the sw.js CACHE version on each release
 const DAY = 86400000;
 // URL of the Cloudflare sync worker. Empty = no accounts/sync (app stays fully local).
 // Set after deploy; a per-device override can be set via localStorage "enkelas-sync-api".
@@ -1392,7 +1394,7 @@ function imgOk(url: string): Promise<boolean> {
 }
 // Goodreads titles carry "(Series, #1)" / "[Series]" suffixes and long
 // ": subtitle" tails that break OL search — search progressively barer forms.
-function bareTitle(b: Book) { return (b.title || "").replace(/\s*\[.*?\]\s*$/, "").replace(/\s*\(.*?\)\s*$/, "").trim(); }
+function bareTitle(b: Book) { return bareTitleOf(b.title); }
 function coreTitle(b: Book) { const t = bareTitle(b), i = t.indexOf(":"); return i > 0 ? t.slice(0, i).trim() : ""; }
 async function findCoverFor(book: Book) {
   for (const t of new Set([bareTitle(book), coreTitle(book)].filter(Boolean))) {
@@ -1903,7 +1905,7 @@ function renderLibrary() {
   empty.textContent = done.length === 0 ? "No finished books yet. Add books you've already read, or finish one you're reading." : "No books match your search or filter.";
 
   const wrap = $("#library-list");
-  if (libraryView === "shelf") { wrap.innerHTML = shelfHTML(list); if (list.length) empty.hidden = true; }
+  if (libraryView === "shelf") { wrap.innerHTML = shelfHTML(list); paintShelfPhotos(wrap); if (list.length) empty.hidden = true; }
   else if (libraryView === "author") wrap.innerHTML = `<div class="author-view">${authorHTML(list)}</div>`;
   else if (libraryView === "series") { wrap.innerHTML = seriesHTML(); empty.hidden = true; }
   else wrap.innerHTML = `<div class="card-grid library">${list.map(libraryCardHTML).join("")}</div>`;
@@ -1942,6 +1944,10 @@ function shelfHTML(list: Book[]) {
       </div>`;
   }).join("");
   return `<p class="shelf-hint muted">🖐 Drag books to arrange your shelf however you like — your order is saved.</p><div class="bookshelf">${slots}</div>`;
+}
+/** Called after a view containing a shelf has been written to the DOM. */
+function paintShelfPhotos(root: HTMLElement | null) {
+  if (root) paintSpinePhotos(root);
 }
 
 // Drag & drop shelf rearranging (mouse via HTML5 DnD, touch via long-press).
@@ -2392,6 +2398,7 @@ function openBookPage(book: Book, opts?: { returnView?: string; returnScroll?: n
         ${book.status === "dnf" ? `<button class="mini act-main" data-detail-action="start">▶ Pick it up again</button>` : ""}
         <button class="mini" data-detail-action="toggle-owned">${book.owned ? "🏠 On my shelf ✓" : "🏠 I own this"}</button>
         <button class="mini" data-detail-action="${book.lentTo ? "lend-return" : "lend"}">${book.lentTo ? "↩ Got it back" : "📤 Lend out"}</button>
+        <button class="mini" data-detail-action="spine">📷 Spine photo</button>
         <button class="mini" data-detail-action="share-card">🖼 Share card</button>
         <button class="mini" data-detail-action="export-md">⬇ Journal .md</button>
         <button class="mini" data-detail-action="edit">✎ Edit</button>
@@ -4712,88 +4719,912 @@ function stopScan() {
 }
 
 // "Scan to check" (Owned tab): am I holding a book I already have?
-// (exposed as window.__checkScannedBook so it can be tested without a camera)
-// Matches by ISBN first, then by the title Open Library reports for it.
-// Pull "(Series Name, #3)" out of a Goodreads/OL-style title.
+// ---------------------------------------------------------------------------
+// Should-I-buy verdict
+// ---------------------------------------------------------------------------
+// What your own shelf has to say about a book you're holding in a shop.
+//
+// This started here as three hand-written branches inside checkScannedBook();
+// the iOS core then widened it into ShelfVerdict.make() — series gaps, format
+// awareness, your history with the author, how much unread paper is already at
+// home. This is that version, brought back. The note `id`s are the same strings
+// on both clients, which is what lets the two be compared on one fixture.
+//
+// Pure over its arguments, so it can be tested without a camera or a network.
+type VerdictTone = "neutral" | "good" | "warning";
+interface VerdictNote { id: string; emoji: string; text: string; tone: VerdictTone }
+interface ShelfVerdict {
+  outcome: "owned" | "shelf" | "new";
+  /** Only when outcome is "shelf" — which shelf it's on. */
+  status: BookStatus | null;
+  matchedBookId: string | null;
+  title: string;
+  author: string;
+  isbn: string;
+  /** Carried out so that adding the book keeps it — which is what lets the
+   *  *next* scan in this series warn about reading order. */
+  seriesName: string;
+  seriesNumber: number | null;
+  headline: string;
+  detail: string;
+  notes: VerdictNote[];
+}
+
+/** Diacritic- and case-insensitive, for comparing what two catalogues call the
+ *  same thing. */
+function foldText(s: unknown) {
+  return String(s || "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim();
+}
+function bareTitleOf(raw: unknown) {
+  return String(raw || "").replace(/\s*\[.*?\]\s*$/, "").replace(/\s*\(.*?\)\s*$/, "").trim();
+}
+/** Drop a trailing parenthetical and anything after a colon, so
+ *  "Dune (Dune, #1): 50th Anniversary" and "Dune" are the same book. */
+function compareTitle(raw: unknown) {
+  const bare = bareTitleOf(raw);
+  const colon = bare.indexOf(":");
+  return foldText(colon > -1 ? bare.slice(0, colon) : bare);
+}
+/** An ISBN-13 in the form printed on the back of the book. */
+function isbnFormatted(raw: unknown) {
+  const d = String(raw || "");
+  if (d.length !== 13) return d;
+  return `${d.slice(0, 3)}-${d[3]}-${d.slice(4, 7)}-${d.slice(7, 12)}-${d[12]}`;
+}
+
+/** "The Well of Ascension (Mistborn, #2)" → { name: "Mistborn", number: 2 }.
+ *  Tail-anchored, so a parenthetical of its own ("(Illustrated Edition)") isn't
+ *  read as a series. */
 function parseSeriesFromTitle(title: string) {
   const m = String(title || "").match(/\(([^,(#]+?)[,]?\s*#\s*(\d+(?:\.\d+)?)\)\s*$/);
   return m ? { name: m[1].trim(), number: Number(m[2]) } : null;
 }
-// A one-line "how this book sits in a series you're collecting" note for the
-// Should-I-Buy verdict — the thing Goodreads/Fable don't do in-hand.
-function seriesInsight(seriesName: string, thisNumber: number | null) {
-  if (!seriesName) return "";
-  const inSeries = state.books.filter((b) => (b.seriesName || "").toLowerCase() === seriesName.toLowerCase());
-  if (!inSeries.length) return "";
-  const owned = inSeries.filter((b) => b.owned && b.seriesNumber != null).map((b) => b.seriesNumber!).sort((a, b) => a - b);
-  const parts = [];
-  parts.push(`You have ${inSeries.length} from <strong>${esc(seriesName)}</strong>` + (owned.length ? ` (own #${owned.join(", #")})` : "") + ".");
-  if (thisNumber != null) {
-    if (inSeries.some((b) => b.seriesNumber === thisNumber && b.owned)) parts.push(`You already own #${thisNumber}.`);
-    else parts.push(`This is #${thisNumber}.`);
-    if (inSeries.some((b) => b.seriesNumber === thisNumber - 1 && b.status !== "finished")) parts.push(`Heads up — you haven't read #${thisNumber - 1} yet.`);
+/** "The Mistborn Saga #3" → { name: "The Mistborn Saga", number: 3 }, and a bare
+ *  "The Kingkiller Chronicle" → that, with no number.
+ *
+ *  Deliberately NOT used on titles: a series string is already declared to be
+ *  one, so a trailing number can be read as an instalment. A title can't, or
+ *  "Fahrenheit 451" becomes book 451 of Fahrenheit. */
+function parseSeriesString(raw: string): { name: string; number: number | null } | null {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return null;
+  const bracketed = parseSeriesFromTitle(trimmed);
+  if (bracketed) return bracketed;
+  const hash = trimmed.lastIndexOf("#");
+  if (hash > -1) {
+    const name = trimmed.slice(0, hash).trim().replace(/[,;]+$/, "").trim();
+    const n = Number(trimmed.slice(hash + 1).trim());
+    if (name) return { name, number: Number.isFinite(n) ? n : null };
   }
-  return parts.join(" ");
+  return { name: trimmed, number: null };
 }
+// The words publishers add and readers drop.
+const SERIES_NOISE = [" saga", " series", " sequence", " cycle", " trilogy", " chronicles", " chronicle", " novels", " books"];
+function normalizeSeries(raw: string) {
+  let s = foldText(raw);
+  if (s.startsWith("the ")) s = s.slice(4);
+  for (const suffix of SERIES_NOISE) {
+    if (s.endsWith(suffix)) { s = s.slice(0, -suffix.length); break; }
+  }
+  return s.trim();
+}
+/** Whether two series names are the same series. Not string equality:
+ *  catalogues and readers disagree about what a series is called — "The
+ *  Mistborn Saga" on the edition, "Mistborn" on the shelf — and an exact match
+ *  would mean the note almost never appears on the books it matters most for. */
+function seriesMatches(a: string, b: string) {
+  const x = normalizeSeries(a), y = normalizeSeries(b);
+  if (!x || !y) return false;
+  return x === y || x.includes(y) || y.includes(x);
+}
+
+const FORMAT_ARTICLED = { physical: "a physical copy", ebook: "an e-book", audio: "an audiobook" };
+
+function shelfVerdict(isbn: string, doc: OLDoc | null, series: string, books: Book[]): ShelfVerdict {
+  const digits = String(isbn || "").replace(/[^0-9Xx]/g, "").toUpperCase();
+  const scanned = canonicalISBN(digits);
+  const docTitle = (doc && doc.title) || "";
+  const docAuthor = (doc && (doc.author_name || [])[0]) || "";
+
+  // ISBN first — it's exact. Only then by title, because a shelf imported from
+  // Goodreads is mostly ISBN-less and would otherwise never match.
+  let hit = scanned ? books.find((b) => canonicalISBN(b.isbn) === scanned) : undefined;
+  if (!hit && docTitle) {
+    const wanted = compareTitle(docTitle);
+    hit = books.find((b) => {
+      const mine = compareTitle(b.title);
+      return !!mine && !!wanted && (mine === wanted || mine.includes(wanted) || wanted.includes(mine));
+    });
+  }
+
+  const title = (hit && hit.title) || (docTitle || "ISBN " + isbnFormatted(digits));
+  const author = (hit && hit.author) || docAuthor;
+
+  // Series identity, best source first: your own record, then the "(Series, #3)"
+  // tail Goodreads-style titles carry, then the edition's own series string. All
+  // three exist because none is reliably present — and without one of them the
+  // most useful thing this screen says never gets said.
+  const parsed = parseSeriesFromTitle(docTitle) || parseSeriesString(series);
+  const seriesName = (hit && hit.seriesName) || (parsed && parsed.name) || "";
+  const seriesNumber = hit && hit.seriesNumber != null ? hit.seriesNumber
+    : (parsed && parsed.number != null ? parsed.number : null);
+
+  const notes: VerdictNote[] = [];
+  let outcome: ShelfVerdict["outcome"], headline: string, detail: string;
+
+  if (hit && hit.owned) {
+    outcome = "owned";
+    headline = "You own this";
+    detail = hit.location
+      ? `“${hit.title}” is at home — ${hit.location}.`
+      : `“${hit.title}” is already on your shelf at home.`;
+    if (hit.location) notes.push({ id: "location", emoji: "📍", text: hit.location, tone: "neutral" });
+    // A copy in another format is a real reason to buy the paper one, so say
+    // which format you have rather than a flat "you own this".
+    if (hit.format && hit.format !== "physical") {
+      notes.push({
+        id: "format", emoji: hit.format === "audio" ? "🎧" : "📱",
+        text: `Your copy is ${FORMAT_ARTICLED[hit.format]} — this one isn't a duplicate if you want it on paper.`,
+        tone: "neutral",
+      });
+    }
+    if (hit.lentTo) {
+      notes.push({ id: "lent", emoji: "📤", text: `It's with ${hit.lentTo} right now.`, tone: "warning" });
+    }
+  } else if (hit) {
+    outcome = "shelf";
+    headline = shelfHeadline(hit.status);
+    detail = shelfDetail(hit);
+    notes.push({ id: "not-owned", emoji: "🏠", text: "You don't have a copy at home.", tone: "neutral" });
+  } else {
+    outcome = "new";
+    headline = "Not on your shelves";
+    detail = docTitle
+      ? `“${docTitle}”${docAuthor ? " by " + docAuthor : ""} isn't in your library.`
+      : `Nothing in your library matches ${isbnFormatted(digits)}.`;
+  }
+
+  notes.push(...verdictSeriesNotes(seriesName, seriesNumber, hit, books));
+  notes.push(...verdictAuthorNotes(author, hit, books));
+  if (outcome === "new") notes.push(...verdictPileNotes(books));
+
+  return {
+    outcome,
+    status: outcome === "shelf" && hit ? hit.status : null,
+    matchedBookId: hit ? hit.id : null,
+    title, author, isbn: digits, seriesName, seriesNumber, headline, detail, notes,
+  };
+}
+
+function shelfHeadline(status: BookStatus) {
+  return { want: "Already on your want list", reading: "You're reading this right now",
+    finished: "You've already read this", dnf: "You set this one aside" }[status]
+    || "It's on your shelves";
+}
+function shelfDetail(book: Book) {
+  const pct = book.totalPages > 0
+    ? Math.round(Math.min(1, Math.max(0, pagesRead(book) / book.totalPages)) * 100) : null;
+  switch (book.status) {
+    case "want": return `“${book.title}” is on your list — you just don't have a copy.`;
+    case "reading": return pct != null
+      ? `You're ${pct}% through “${book.title}” already.`
+      : `“${book.title}” is on the go.`;
+    case "finished": return book.rating
+      ? `You finished “${book.title}” and gave it ${book.rating}★.`
+      : `You've finished “${book.title}”.`;
+    default: return book.dnfReason
+      ? `You stopped reading “${book.title}” — you noted: “${book.dnfReason}”.`
+      : `You stopped reading “${book.title}”.`;
+  }
+}
+
+/** Where this book sits in a series you're already collecting — the answer no
+ *  backward-looking tracker gives you, and the one that stops you buying book
+ *  three when book two is still unread. */
+function verdictSeriesNotes(seriesName: string, number: number | null, matched: Book | undefined, books: Book[]): VerdictNote[] {
+  if (!seriesName) return [];
+  const inSeries = books.filter((b) => seriesMatches(b.seriesName, seriesName));
+  if (!inSeries.length) return [];
+
+  // Your name for it, not the catalogue's — you filed these under "Mistborn",
+  // and being told about "The Mistborn Saga" reads like a different shelf.
+  const mine = inSeries.find((b) => b.seriesName);
+  const shown = (mine && mine.seriesName) || seriesName;
+  const notes: VerdictNote[] = [];
+  const ownedNumbers = inSeries.filter((b) => b.owned && b.seriesNumber != null)
+    .map((b) => b.seriesNumber!).sort((a, b) => a - b);
+  const haveList = ownedNumbers.length ? ` — you own ${ownedNumbers.map((n) => "#" + n).join(", ")}` : "";
+  notes.push({ id: "series", emoji: "📚", text: `You have ${inSeries.length} from ${shown}${haveList}.`, tone: "neutral" });
+
+  if (number == null) return notes;
+
+  // Already own this exact instalment — the single most useful thing to be told
+  // while holding it.
+  if (!(matched && matched.owned) && inSeries.some((b) => b.seriesNumber === number && b.owned)) {
+    notes.push({ id: "series-duplicate", emoji: "⚠️", text: `You already own #${number} of this series.`, tone: "warning" });
+  }
+
+  // The out-of-order warning. Only fires when the previous instalment is
+  // actually on your shelves and unfinished — a series started in the middle
+  // deliberately shouldn't nag.
+  const previous = number - 1;
+  const before = previous >= 1 ? inSeries.find((b) => b.seriesNumber === previous) : undefined;
+  if (before && before.status !== "finished") {
+    notes.push({ id: "series-gap", emoji: "↩️", text: `This is #${number} and you haven't read #${previous} yet.`, tone: "warning" });
+  } else if (!inSeries.some((b) => b.seriesNumber === number)) {
+    notes.push({ id: "series-next", emoji: "🔢", text: `This is #${number}, which you don't have.`, tone: "good" });
+  }
+  return notes;
+}
+
+/** Your history with whoever wrote it. Two of their books abandoned is worth
+ *  knowing before the third goes in the basket. */
+function verdictAuthorNotes(author: string, matched: Book | undefined, books: Book[]): VerdictNote[] {
+  const name = String(author || "").trim();
+  if (!name) return [];
+
+  // Surname matching, because Open Library and Goodreads rarely spell an author
+  // the same way. The book itself is excluded — "you've read this author once"
+  // about the very book in your hand is not a fact.
+  const theirs = books.filter((b) => b.id !== (matched && matched.id) && b.author && authorMatches(name, [b.author]));
+  if (!theirs.length) return [];
+
+  const notes: VerdictNote[] = [];
+  const abandoned = theirs.filter((b) => b.status === "dnf");
+  const finished = theirs.filter((b) => b.status === "finished");
+
+  if (abandoned.length >= 2) {
+    notes.push({ id: "author-dnf", emoji: "✋", text: `You've set aside ${abandoned.length} of their books unfinished.`, tone: "warning" });
+  } else if (abandoned.length === 1) {
+    notes.push({ id: "author-dnf", emoji: "✋", text: `You gave up on their “${abandoned[0].title}”.`, tone: "warning" });
+  }
+
+  if (finished.length) {
+    const ratings = finished.map((b) => b.rating).filter((r): r is number => r != null);
+    let text = `You've finished ${finished.length} by them`;
+    if (ratings.length) {
+      const average = Math.round((ratings.reduce((a, b) => a + b, 0) / ratings.length) * 10) / 10;
+      text += `, ${average}★ on average`;
+    }
+    notes.push({ id: "author-read", emoji: "✅", text: text + ".", tone: "good" });
+  }
+
+  const waiting = theirs.filter((b) => b.status === "want");
+  if (waiting.length) {
+    notes.push({ id: "author-want", emoji: "🔖", text: `${waiting.length} more by them ${waiting.length === 1 ? "is" : "are"} already on your want list.`, tone: "neutral" });
+  }
+  return notes;
+}
+
+/** Said only about a book you don't have: how much unread paper is already at
+ *  home. Left off every other outcome, where it would be scolding rather than
+ *  useful. */
+function verdictPileNotes(books: Book[]): VerdictNote[] {
+  const unread = books.filter((b) => b.owned && (b.status === "want" || b.status === "reading"));
+  if (unread.length < 5) return [];
+  return [{ id: "pile", emoji: "📥", text: `${unread.length} books you own are still unread.`, tone: "neutral" }];
+}
+
+// (exposed as window.__checkScannedBook so it can be tested without a camera)
+// The verdict itself is shelfVerdict() above — pure, and shared in spirit with
+// the iOS core. This half is the lookup and the card.
+const VERDICT_CLASS = { owned: "have", shelf: "partial", new: "new" };
+const VERDICT_MARK = { owned: "✓", shelf: "📚", new: "🆕" };
+const VERDICT_TAIL = { owned: " — no need to buy", shelf: " — but you don't own a copy", new: " — safe to buy" };
+
+function verdictHTML(v: ShelfVerdict) {
+  const notes = v.notes.map((n) =>
+    `<li class="vn ${n.tone}"><span class="vn-emoji">${n.emoji}</span>${esc(n.text)}</li>`).join("");
+  const actions = [];
+  if (v.matchedBookId) actions.push(`<button class="mini" data-action="detail" data-id="${esc(v.matchedBookId)}">Open book</button>`);
+  if (v.outcome === "shelf") actions.push(`<button class="mini" data-action="toggle-owned" data-id="${esc(v.matchedBookId!)}">🏠 I own it now</button>`);
+  // The series the verdict worked out travels with the button. It's what makes
+  // the *next* scan in this series able to warn about reading order — worked out
+  // once, from two lookups, and thrown away if it isn't carried here.
+  if (v.outcome === "new") {
+    actions.push(`<button class="mini" data-action="scan-add" data-isbn="${esc(v.isbn)}"`
+      + ` data-title="${esc(v.title)}" data-series="${esc(v.seriesName)}"`
+      + ` data-series-num="${v.seriesNumber != null ? v.seriesNumber : ""}">＋ Add to Want to Read</button>`);
+  }
+  actions.push(`<button class="mini" data-action="dismiss-check">Done</button>`);
+  return `<div class="own-verdict ${VERDICT_CLASS[v.outcome]}">
+      <strong>${VERDICT_MARK[v.outcome]} ${esc(v.headline)}${VERDICT_TAIL[v.outcome]}</strong>
+      <p>${esc(v.detail)}</p>
+      ${notes ? `<ul class="verdict-notes">${notes}</ul>` : ""}
+      <div class="own-verdict-actions">${actions.join("")}</div>
+    </div>`;
+}
+
+/** Which series an edition belongs to — "The Mistborn Saga #3".
+ *
+ *  A second request, because no one endpoint has both halves: the search index
+ *  carries the title and author but has no `series` field at all, and only the
+ *  *edition* record knows the series. Without this the reading-order warning —
+ *  the most useful thing the whole screen says — never fires on a real book,
+ *  because titles rarely carry the "(Series, #3)" tail.
+ *
+ *  Resolves to "" rather than throwing: most editions have no series, and a
+ *  shop with no signal must still get a verdict. */
+async function fetchEditionSeries(isbn: string) {
+  const digits = String(isbn || "").replace(/[^0-9Xx]/g, "");
+  if (!digits) return "";
+  try {
+    // /isbn/… redirects to the edition record; fetch follows it.
+    const res = await fetch(`https://openlibrary.org/isbn/${encodeURIComponent(digits)}.json`);
+    if (!res.ok) return "";
+    const data = await res.json();
+    const first = Array.isArray(data.series) ? data.series[0] : "";
+    return String(first || "").trim();
+  } catch (e: any) { return ""; }
+}
+
 async function checkScannedBook(isbn: string) {
   const digits = String(isbn || "").replace(/[^0-9Xx]/g, "");
   switchView("owned");
   const box = $("#owned-check-result");
   box.hidden = false;
   box.innerHTML = `<div class="own-verdict"><p class="muted">Looking up ${esc(digits)}…</p></div>`;
-  const normT = (s: unknown) => String(s || "").toLowerCase().replace(/\s*\(.*?\)\s*$/, "").replace(/\s*:.*$/, "").trim();
-  const scanned = canonicalISBN(digits);
-  let hit = scanned ? state.books.find((b) => canonicalISBN(b.isbn) === scanned) : undefined;
-  let scanTitle = "", scanAuthor = "";
-  if (!hit) {
-    try {
-      const docs = await searchOpenLibrary("", "", digits);
-      if (docs[0]) { scanTitle = docs[0].title || ""; scanAuthor = (docs[0].author_name || [])[0] || ""; }
-    } catch (e: any) { /* offline — fall through to ISBN-only verdict */ }
-    if (scanTitle) {
-      const c = normT(scanTitle);
-      hit = state.books.find((b) => { const a = normT(b.title); return a && c && (a === c || a.includes(c) || c.includes(a)); });
-    }
+  // Both lookups at once, and both allowed to fail. Bookshops have terrible
+  // signal, and an ISBN alone still answers "do I own this" — the question that
+  // matters most. Asking for them in turn would double the wait for no reason.
+  const [doc, series] = await Promise.all([
+    searchOpenLibrary("", "", digits).then((docs) => docs[0] || null).catch(() => null),
+    fetchEditionSeries(digits),
+  ]);
+  box.innerHTML = verdictHTML(shelfVerdict(digits, doc, series, state.books));
+}
+
+// ---------------------------------------------------------------------------
+// Spine photos
+// ---------------------------------------------------------------------------
+// Photograph a book's spine so the shelf shows the real thing, ported from the
+// iOS SpinePhotoView. Two ways in — the camera, or a picture already in the
+// library — because the camera isn't always available and the book isn't always
+// to hand. Both arrive at the same crop step, and both can have their corners
+// dragged from there, so neither is the second-class path.
+//
+// All the geometry lives in spines.ts, transcribed from BookshelfCore: it's the
+// part that fails quietly, and the core has tests pinning every case down.
+
+let spineBookId = "";
+let spineSource: HTMLCanvasElement | null = null;
+let spineQuad: Spines.Quad | null = null;
+let spineStream: MediaStream | null = null;
+/** Which corner is under the pointer, "move" while the whole crop is being
+ *  dragged, or null. */
+let spineDrag: Spines.CornerName | "move" | null = null;
+let spineDragFrom: Spines.Pt = { x: 0, y: 0 };
+let spineDragQuad: Spines.Quad | null = null;
+
+function spineStage(name: "pick" | "camera" | "crop") {
+  $("#spine-stage-pick").hidden = name !== "pick";
+  $("#spine-stage-camera").hidden = name !== "camera";
+  $("#spine-stage-crop").hidden = name !== "crop";
+}
+
+async function openSpineModal(book: Book) {
+  spineBookId = book.id;
+  spineSource = null;
+  spineQuad = null;
+  $("#spine-book-name").textContent = book.title + (book.author ? " · " + book.author : "");
+  spineStage("pick");
+  showModal("spine-modal");
+
+  // Show what's already saved, so "remove" is reachable and it's obvious
+  // whether this book has one at all.
+  const existing = await Spines.spinePhotoURL(book.id);
+  $("#spine-saved").hidden = !existing;
+  if (existing) $<HTMLImageElement>("#spine-saved-img").src = existing;
+}
+
+function stopSpineCamera() {
+  if (spineStream) { spineStream.getTracks().forEach((t) => t.stop()); spineStream = null; }
+  const v = $<HTMLVideoElement>("#spine-video");
+  if (v) v.srcObject = null;
+}
+
+async function startSpineCamera() {
+  spineStage("camera");
+  try {
+    spineStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "environment", width: { ideal: 1920 }, height: { ideal: 1440 } },
+      audio: false,
+    });
+  } catch (e: any) {
+    spineStage("pick");
+    toast("📷", "No camera here", "Choose a photo from your library instead.");
+    return;
   }
-  const fmtName = { physical: "a physical copy", ebook: "an e-book", audio: "an audiobook" };
-  const parsed = parseSeriesFromTitle(scanTitle) || ({} as { name?: string; number?: number | null });
-  const seriesName = (hit && hit.seriesName) || parsed.name || "";
-  const seriesNum = hit && hit.seriesNumber != null ? hit.seriesNumber : (parsed.number != null ? parsed.number : null);
-  const insight = seriesInsight(seriesName, seriesNum);
-  const insightHTML = insight ? `<p class="own-verdict-series">📚 ${insight}</p>` : "";
-  if (hit && hit.owned) {
-    const extra = [];
-    if (hit.format && hit.format !== "physical") extra.push(`You have this as ${fmtName[hit.format]}.`);
-    if (hit.lentTo) extra.push(`📤 But it's lent to ${esc(hit.lentTo)} right now.`);
-    box.innerHTML = `<div class="own-verdict have">
-        <strong>✓ You own this — no need to buy</strong>
-        <p>${fmtIcon(hit)}“${esc(hit.title)}” is on your home shelf${hit.location ? ` · 📍 ${esc(hit.location)}` : ""}.${extra.length ? " " + extra.join(" ") : ""}</p>
-        ${insightHTML}
-        <div class="own-verdict-actions">
-          <button class="mini" data-action="detail" data-id="${hit.id}">Open book</button>
-          <button class="mini" data-action="dismiss-check">Done</button>
-        </div></div>`;
-  } else if (hit) {
-    const verb = { want: "📌 It's on your Want-to-Read list", reading: "📖 You're reading it right now", finished: "✅ You've already read it", dnf: "🚫 You set this one aside" }[hit.status] || "It's on your shelves";
-    box.innerHTML = `<div class="own-verdict partial">
-        <strong>${verb} — but you don't own a copy</strong>
-        <p>“${esc(hit.title)}”${hit.status === "dnf" && hit.dnfReason ? ` — you noted: “${esc(hit.dnfReason)}”` : ""}.${hit.lentTo ? ` 📤 (Lent to ${esc(hit.lentTo)}.)` : ""}</p>
-        ${insightHTML}
-        <div class="own-verdict-actions">
-          <button class="mini" data-action="detail" data-id="${hit.id}">Open book</button>
-          <button class="mini" data-action="toggle-owned" data-id="${hit.id}">🏠 I own it now</button>
-          <button class="mini" data-action="dismiss-check">Done</button>
-        </div></div>`;
-  } else {
-    box.innerHTML = `<div class="own-verdict new">
-        <strong>🆕 Not on your shelves — safe to buy</strong>
-        <p>${scanTitle ? "“" + esc(scanTitle) + "”" + (scanAuthor ? " by " + esc(scanAuthor) : "") : "ISBN " + esc(digits)} isn't in your library.</p>
-        ${insightHTML}
-        <div class="own-verdict-actions">
-          <button class="mini" data-action="scan-add" data-isbn="${esc(digits)}">＋ Add to Want to Read</button>
-          <button class="mini" data-action="dismiss-check">Done</button>
-        </div></div>`;
+  const v = $<HTMLVideoElement>("#spine-video");
+  v.srcObject = spineStream;
+  await v.play().catch(() => { /* autoplay refusal — the guide still draws */ });
+  layoutSpineGuide();
+}
+
+/** The guide, in the viewfinder's own coordinates. Same constant the crop uses,
+ *  so the two can't drift into disagreeing about what's being captured. */
+function layoutSpineGuide() {
+  const frame = $("#spine-frame");
+  const g = Spines.guideRect({ w: frame.clientWidth, h: frame.clientHeight });
+  const el = $("#spine-guide");
+  el.style.left = g.x + "px";
+  el.style.top = g.y + "px";
+  el.style.width = g.w + "px";
+  el.style.height = g.h + "px";
+}
+
+function shootSpine() {
+  const v = $<HTMLVideoElement>("#spine-video");
+  const frame = $("#spine-frame");
+  const image = { w: v.videoWidth, h: v.videoHeight };
+  if (!image.w || !image.h) { toast("📷", "Camera isn't ready", "Give it a second and try again."); return; }
+
+  const shot = document.createElement("canvas");
+  shot.width = image.w; shot.height = image.h;
+  shot.getContext("2d")!.drawImage(v, 0, 0);
+  stopSpineCamera();
+
+  // What was inside the guide, in the photo's pixels — not the guide's screen
+  // rectangle, which is a window onto a centred crop of the frame.
+  const guide = Spines.guideRect({ w: frame.clientWidth, h: frame.clientHeight });
+  const crop = Spines.cropRect(guide, { w: frame.clientWidth, h: frame.clientHeight }, image);
+  spineSource = shot;
+  spineQuad = crop
+    ? Spines.quadFromRect({ x: crop.x / image.w, y: crop.y / image.h, w: crop.w / image.w, h: crop.h / image.h })
+    : Spines.centredQuad(image.w / image.h);
+  spineStage("crop");
+  drawSpineCrop();
+}
+
+/** Decode a picked image file into a canvas.
+ *
+ *  `createImageBitmap` rather than `new Image()` + `decode()`: Chromium defers
+ *  image decoding for a hidden document, so `decode()` on a backgrounded tab
+ *  never resolves — switch away mid-import and the modal sits there forever with
+ *  no error. Decoding a blob has no such dependency, and it happens off the main
+ *  thread. The old path stays as a fallback for anything that lacks it. */
+async function decodeToCanvas(file: Blob): Promise<HTMLCanvasElement> {
+  const canvas = document.createElement("canvas");
+  if (typeof createImageBitmap === "function") {
+    const bitmap = await createImageBitmap(file);
+    canvas.width = bitmap.width; canvas.height = bitmap.height;
+    canvas.getContext("2d")!.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    return canvas;
   }
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+    canvas.getContext("2d")!.drawImage(img, 0, 0);
+    return canvas;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function loadSpineFile(file: File) {
+  try {
+    const shot = await decodeToCanvas(file);
+    spineSource = shot;
+    // A library photo has no guide to honour, so the middle is the only
+    // defensible guess — and now it's one that can be dragged into place.
+    spineQuad = Spines.centredQuad(shot.width / shot.height);
+  } catch (e: any) {
+    toast("🖼", "Couldn't open that picture", "Try a JPEG or PNG.");
+    return;
+  }
+  spineStage("crop");
+  drawSpineCrop();
+}
+
+/** Where the photo sits inside the canvas. Aspect-*fit*, so every part of the
+ *  picture can be reached — a missed spine is usually near an edge. */
+function spineFitted() {
+  const c = $<HTMLCanvasElement>("#spine-canvas");
+  return Spines.fittedRect(spineSource!.width / spineSource!.height, { w: c.width, h: c.height });
+}
+
+function drawSpineCrop() {
+  if (!spineSource || !spineQuad) return;
+  const c = $<HTMLCanvasElement>("#spine-canvas");
+  // Backing store in CSS pixels × dpr, so the handles aren't blurred.
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const cssW = c.clientWidth || 320;
+  const cssH = Math.min(Math.round(window.innerHeight * 0.58), Math.round(cssW * 1.25));
+  c.style.height = cssH + "px";
+  c.width = Math.round(cssW * dpr);
+  c.height = Math.round(cssH * dpr);
+
+  const ctx = c.getContext("2d")!;
+  const fitted = spineFitted();
+  ctx.clearRect(0, 0, c.width, c.height);
+  ctx.drawImage(spineSource, fitted.x, fitted.y, fitted.w, fitted.h);
+
+  const q = Spines.placeQuad(spineQuad, fitted);
+  // Everything outside the crop dimmed, so the eye goes to the spine.
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, c.width, c.height);
+  ctx.moveTo(q.tl.x, q.tl.y);
+  ctx.lineTo(q.bl.x, q.bl.y);
+  ctx.lineTo(q.br.x, q.br.y);
+  ctx.lineTo(q.tr.x, q.tr.y);
+  ctx.closePath();
+  ctx.fillStyle = "rgba(0,0,0,.5)";
+  ctx.fill("evenodd");
+  ctx.restore();
+
+  ctx.beginPath();
+  ctx.moveTo(q.tl.x, q.tl.y);
+  ctx.lineTo(q.tr.x, q.tr.y);
+  ctx.lineTo(q.br.x, q.br.y);
+  ctx.lineTo(q.bl.x, q.bl.y);
+  ctx.closePath();
+  ctx.strokeStyle = "rgba(255,255,255,.95)";
+  ctx.lineWidth = 2 * dpr;
+  ctx.stroke();
+
+  for (const name of Spines.CORNERS) {
+    const p = q[name];
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 9 * dpr, 0, Math.PI * 2);
+    ctx.fillStyle = "#fff";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(0,0,0,.45)";
+    ctx.lineWidth = 1.5 * dpr;
+    ctx.stroke();
+  }
+}
+
+/** A pointer event in the canvas's backing-store coordinates, which is the
+ *  space the quad is drawn in. */
+function spinePointer(e: PointerEvent): Spines.Pt {
+  const c = $<HTMLCanvasElement>("#spine-canvas");
+  const r = c.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * (c.width / r.width), y: (e.clientY - r.top) * (c.height / r.height) };
+}
+
+function spineDragStart(e: PointerEvent) {
+  if (!spineQuad) return;
+  const p = spinePointer(e);
+  const fitted = spineFitted();
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  // A finger-sized grab area rather than the small circle that's drawn.
+  const grabbed = Spines.cornerNear(p, spineQuad, fitted, 26 * dpr);
+  const n = Spines.normalise(p, fitted);
+  if (grabbed) spineDrag = grabbed;
+  else if (n.x >= 0 && n.x <= 1 && n.y >= 0 && n.y <= 1) spineDrag = "move";
+  else return;
+  spineDragFrom = n;
+  spineDragQuad = spineQuad;
+  $<HTMLCanvasElement>("#spine-canvas").setPointerCapture(e.pointerId);
+}
+
+function spineDragMove(e: PointerEvent) {
+  if (!spineDrag || !spineDragQuad) return;
+  e.preventDefault();
+  const n = Spines.normalise(spinePointer(e), spineFitted());
+  spineQuad = spineDrag === "move"
+    ? Spines.offsetQuad(spineDragQuad, n.x - spineDragFrom.x, n.y - spineDragFrom.y)
+    : Spines.movingCorner(spineDragQuad, spineDrag, n);
+  drawSpineCrop();
+}
+
+function spineDragEnd() { spineDrag = null; spineDragQuad = null; }
+
+async function saveSpine() {
+  if (!spineSource || !spineQuad) return;
+  const image = { w: spineSource.width, h: spineSource.height };
+  const out = Spines.storedSizeFor(Spines.quadPixelSize(spineQuad, image));
+  const canvas = Spines.rectify(spineSource, spineQuad, out);
+  const blob: Blob | null = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82));
+  if (!blob) { toast("⚠️", "Couldn't save that", "Try capturing it again."); return; }
+  try {
+    await Spines.saveSpinePhoto(spineBookId, blob);
+  } catch (e: any) {
+    toast("⚠️", "Couldn't store the photo", "This browser may be out of space for images.");
+    return;
+  }
+  closeModals();
+  render();
+  toast("📚", "Spine saved", "Your shelf now shows the real book.");
+}
+
+async function removeSpine() {
+  await Spines.deleteSpinePhoto(spineBookId);
+  $("#spine-saved").hidden = true;
+  closeModals();
+  render();
+}
+
+/** Paint the photographed spines in, once they're read back out of storage.
+ *
+ *  The shelf is drawn synchronously from state; a spine photo is a blob behind
+ *  an async read, and awaiting one per book before drawing anything would make
+ *  the whole shelf wait on storage. So it draws immediately and the pictures
+ *  land a tick later. */
+function paintSpinePhotos(root: HTMLElement) {
+  $$<HTMLElement>(".spine", root).forEach(async (el) => {
+    const id = el.dataset.id;
+    if (!id || !Spines.hasSpinePhoto(id)) return;
+    const url = await Spines.spinePhotoURL(id);
+    if (!url || !el.isConnected) return;
+    el.style.setProperty("--spine-photo", `url("${url}")`);
+    el.classList.add("photo");
+  });
+}
+
+function wireSpineModal() {
+  $<HTMLButtonElement>("#spine-use-camera").addEventListener("click", startSpineCamera);
+  $<HTMLButtonElement>("#spine-use-file").addEventListener("click", () => $<HTMLInputElement>("#spine-file").click());
+  $<HTMLInputElement>("#spine-file").addEventListener("change", (e) => {
+    const f = (e.target as HTMLInputElement).files?.[0];
+    // Cleared, so picking the same file twice fires a change event both times.
+    (e.target as HTMLInputElement).value = "";
+    if (f) loadSpineFile(f);
+  });
+  $<HTMLButtonElement>("#spine-camera-back").addEventListener("click", () => { stopSpineCamera(); spineStage("pick"); });
+  $<HTMLButtonElement>("#spine-shoot").addEventListener("click", shootSpine);
+  $<HTMLButtonElement>("#spine-crop-back").addEventListener("click", () => { spineSource = null; spineQuad = null; spineStage("pick"); });
+  $<HTMLButtonElement>("#spine-save").addEventListener("click", saveSpine);
+  $<HTMLButtonElement>("#spine-remove").addEventListener("click", removeSpine);
+
+  const c = $<HTMLCanvasElement>("#spine-canvas");
+  c.addEventListener("pointerdown", spineDragStart);
+  c.addEventListener("pointermove", spineDragMove);
+  c.addEventListener("pointerup", spineDragEnd);
+  c.addEventListener("pointercancel", spineDragEnd);
+  window.addEventListener("resize", () => {
+    if (!$("#spine-modal").hidden) { layoutSpineGuide(); drawSpineCrop(); }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Shelfie
+// ---------------------------------------------------------------------------
+// Photograph a shelf, get your library. The detection, the text rules and the
+// duplicate check live in shelfie.ts; this is the photo, the crops and the
+// review list.
+//
+// **Nothing is added until it's confirmed.** Every row shows the crop it came
+// from, so a wrong guess is obvious at a glance rather than something you'd have
+// to take on faith — which is the difference between a bulk import that helps
+// and one that quietly corrupts a library built over years.
+
+let shelfieSource: HTMLCanvasElement | null = null;
+let shelfieRows: Shelfie.ShelfieCandidate[] = [];
+
+async function openShelfieModal() {
+  shelfieSource = null;
+  shelfieRows = [];
+  $("#shelfie-stage-pick").hidden = false;
+  $("#shelfie-stage-review").hidden = true;
+  showModal("shelfie-modal");
+}
+
+async function loadShelfiePhoto(file: File) {
+  try {
+    shelfieSource = await decodeToCanvas(file);
+  } catch (e: any) {
+    toast("🖼", "Couldn't open that picture", "Try a JPEG or PNG.");
+    return;
+  }
+
+  $("#shelfie-stage-pick").hidden = true;
+  $("#shelfie-stage-review").hidden = false;
+  $("#shelfie-count").textContent = "Looking for spines…";
+  $("#shelfie-rows").innerHTML = "";
+  drawShelfiePhoto([]);
+
+  // Let the stage paint before the detector runs — it walks every pixel, and a
+  // frozen modal with no explanation reads as a hang.
+  await new Promise((r) => setTimeout(r, 30));
+  const quads = Shelfie.findSpines(shelfieSource);
+  drawShelfiePhoto(quads);
+
+  const pixels = Spines.readPixels(shelfieSource);
+  shelfieRows = quads.map((quad, i) => ({
+    id: "s" + i,
+    quad,
+    // No OCR in the browser — see the note in shelfie.ts. The rows start from
+    // the crop and what you type, and the catalogue does the rest.
+    text: Shelfie.parseSpineText([]),
+    match: null,
+    decision: "undecided" as const,
+    duplicateOfId: null,
+    cropUrl: cropDataURL(pixels, quad),
+  }));
+  renderShelfieRows();
+}
+
+/** The spine's own slice of the photo, as a data URL for the row to show.
+ *  Rectified, so a leaning book comes out straight and readable.
+ *
+ *  `pixels` is passed in rather than read here: a shelf holds thirty spines, and
+ *  reading the whole photograph back per crop is what turns a review list into
+ *  a hung tab. */
+function cropDataURL(pixels: Spines.Pixels, quad: Shelfie.Quad) {
+  const out = Spines.storedSizeFor(Spines.quadPixelSize(quad, { w: pixels.w, h: pixels.h }));
+  return Spines.rectifyFrom(pixels, quad, out).toDataURL("image/jpeg", 0.8);
+}
+
+/** The photo with what was found drawn over it, so the list and the shelf can
+ *  be compared by eye. */
+function drawShelfiePhoto(quads: Shelfie.Quad[]) {
+  if (!shelfieSource) return;
+  const c = $<HTMLCanvasElement>("#shelfie-canvas");
+  const scale = Math.min(1, 900 / shelfieSource.width);
+  c.width = Math.round(shelfieSource.width * scale);
+  c.height = Math.round(shelfieSource.height * scale);
+  const ctx = c.getContext("2d")!;
+  ctx.drawImage(shelfieSource, 0, 0, c.width, c.height);
+  ctx.lineWidth = Math.max(2, c.width / 400);
+  ctx.strokeStyle = "rgba(255,214,138,.95)";
+  ctx.fillStyle = "rgba(255,214,138,.14)";
+  for (const q of quads) {
+    ctx.beginPath();
+    ctx.moveTo(q.tl.x * c.width, q.tl.y * c.height);
+    ctx.lineTo(q.tr.x * c.width, q.tr.y * c.height);
+    ctx.lineTo(q.br.x * c.width, q.br.y * c.height);
+    ctx.lineTo(q.bl.x * c.width, q.bl.y * c.height);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+}
+
+function renderShelfieRows() {
+  const kept = shelfieRows.filter((r) => r.decision === "keep").length;
+  $("#shelfie-count").textContent = shelfieRows.length
+    ? `${shelfieRows.length} spine${shelfieRows.length === 1 ? "" : "s"} found · ${kept} to add. Name the ones you want and throw the rest away.`
+    : "No spines found. A straight-on photo of a single shelf, filling the frame, works best.";
+
+  $("#shelfie-rows").innerHTML = shelfieRows.map((r, i) => {
+    const dupe = r.duplicateOfId ? state.books.find((b) => b.id === r.duplicateOfId) : null;
+    const read = r.text.usefulLines.length ? `Read off the spine: “${esc(r.text.usefulLines.join(" / "))}”` : "";
+    return `<div class="shelfie-row ${r.decision === "skip" ? "skipped" : ""} ${dupe ? "dupe" : ""}" data-row="${i}">
+        <img class="shelfie-crop" src="${r.cropUrl}" alt="Spine ${i + 1} from the photo" />
+        <div class="shelfie-fields">
+          <input type="text" class="input" data-field="title" placeholder="Title on this spine" value="${esc((r.match && r.match.title) || r.text.title)}" />
+          <input type="text" class="input" data-field="author" placeholder="Author (optional)" value="${esc((r.match && (r.match.author_name || [])[0]) || r.text.author)}" />
+          ${read ? `<p class="shelfie-read">${read}</p>` : ""}
+          ${dupe ? `<p class="shelfie-note">You already have “${esc(dupe.title)}” — skip this one.</p>` : ""}
+          ${r.match ? `<p class="shelfie-read">Catalogue: ${esc(r.match.title || "")}${r.match.first_publish_year ? " · " + r.match.first_publish_year : ""}${r.match.number_of_pages_median ? " · " + r.match.number_of_pages_median + " pages" : ""}</p>` : ""}
+        </div>
+        <div class="shelfie-row-actions">
+          <button type="button" class="mini" data-row-action="lookup">🔍 Find</button>
+          <button type="button" class="mini" data-row-action="keep">${r.decision === "keep" ? "✓ Keeping" : "Keep"}</button>
+          <button type="button" class="mini" data-row-action="skip">${r.decision === "skip" ? "Thrown away" : "🗑 Throw away"}</button>
+        </div>
+      </div>`;
+  }).join("");
+}
+
+/** Read the typed fields back before anything that re-renders, so a half-typed
+ *  title isn't lost when a row is kept.
+ *
+ *  Also where the "you already have this" flag comes from. It used to be set
+ *  only after a catalogue lookup, which meant a row named by hand and added
+ *  straight away was never checked against the shelf at all — the one case a
+ *  bulk import must not get wrong. What she typed *is* the text read off the
+ *  spine here, so it feeds the duplicate check like OCR would. */
+function harvestShelfieFields() {
+  $$<HTMLElement>(".shelfie-row").forEach((row) => {
+    const r = shelfieRows[Number(row.dataset.row)];
+    if (!r) return;
+    const title = $<HTMLInputElement>('[data-field="title"]', row).value.trim();
+    const author = $<HTMLInputElement>('[data-field="author"]', row).value.trim();
+    const typed = [title, author].filter(Boolean);
+    r.text = {
+      lines: r.text.lines,
+      // Whatever OCR read, plus whatever she typed — the duplicate check wants
+      // every name this spine might go by.
+      usefulLines: Array.from(new Set([...r.text.usefulLines, ...typed])),
+      title, author,
+    };
+    const existing = Shelfie.existingBookMatching(r, state.books);
+    r.duplicateOfId = existing ? existing.id : null;
+  });
+}
+
+async function lookupShelfieRow(index: number) {
+  const r = shelfieRows[index];
+  if (!r) return;
+  const query = Shelfie.spineQuery(r.text);
+  if (!query) { toast("🔍", "Nothing to look up", "Type what's printed on the spine first."); return; }
+  try {
+    const docs = await searchOpenLibrary(r.text.title, r.text.author, "");
+    r.match = docs[0] || null;
+    if (!r.match) { toast("🔍", "No match", "Check the spelling, or keep it as you typed it."); }
+  } catch (e: any) {
+    toast("⚠️", "Lookup failed", "Check your connection — you can still add it as typed.");
+    return;
+  }
+  // Now the catalogue has named it, ask again — it may know the book by a title
+  // she didn't type. A duplicate is thrown away by default; she can still keep
+  // it if she genuinely has two copies.
+  const existing = Shelfie.existingBookMatching(r, state.books);
+  r.duplicateOfId = existing ? existing.id : null;
+  if (r.duplicateOfId && r.decision === "undecided") r.decision = "skip";
+  renderShelfieRows();
+}
+
+function importShelfie() {
+  harvestShelfieFields();
+  const keeping = shelfieRows.filter((r) => r.decision === "keep" && r.text.title);
+  const dupes = keeping.filter((r) => r.duplicateOfId).length;
+  if (dupes && !confirm(`${dupes} of these ${dupes === 1 ? "is" : "are"} already on your shelf. Add ${dupes === 1 ? "it" : "them"} anyway?`)) return;
+  if (!keeping.length) {
+    toast("ℹ️", "Nothing kept yet", "Name a spine and press Keep, then add them.");
+    return;
+  }
+  const now = new Date().toISOString();
+  for (const r of keeping) {
+    const doc = r.match;
+    const isbn = doc && doc.isbn ? doc.isbn[0] : "";
+    state.books.push({
+      id: uid(),
+      title: (doc && doc.title) || r.text.title,
+      author: (doc && (doc.author_name || [])[0]) || r.text.author,
+      totalPages: (doc && doc.number_of_pages_median) || 0,
+      coverUrl: doc && doc.cover_i ? `https://covers.openlibrary.org/b/id/${doc.cover_i}-L.jpg` : (isbn ? coverFromIsbn(isbn) : ""),
+      isbn, review: "", description: "",
+      tags: doc ? cleanSubjects(doc.subject || []) : [],
+      collections: [], format: "physical", seriesName: "", seriesNumber: null,
+      publishedYear: (doc && doc.first_publish_year) || null,
+      quotes: [], readCount: 1, finishHistory: [], journal: [], characters: [], vocab: [], bookmark: null,
+      dnfReason: "", pickReason: "", expectation: null, loanDue: "",
+      // Photographed off a shelf at home, so it's owned and unread until she
+      // says otherwise — the two things a shelfie can honestly claim.
+      owned: true, location: "", coverTriedAt: null, lentTo: "", lentAt: null,
+      status: "want", rating: null, startedAt: null, finishedAt: null,
+      addedAt: now, logs: [],
+    } as unknown as Book);
+  }
+  knownBadges = new Set();
+  commit();
+  knownBadges = new Set(computeBadges().filter((b) => b.unlocked).map((b) => b.id));
+  closeModals();
+  toast("📚", "Shelf added", `${keeping.length} book${keeping.length === 1 ? "" : "s"} from the photo`);
+  backfillCovers(true);
+}
+
+function wireShelfieModal() {
+  $<HTMLButtonElement>("#btn-shelfie").addEventListener("click", openShelfieModal);
+  $<HTMLButtonElement>("#shelfie-use-file").addEventListener("click", () => $<HTMLInputElement>("#shelfie-file").click());
+  $<HTMLButtonElement>("#shelfie-use-camera").addEventListener("click", () => $<HTMLInputElement>("#shelfie-camera").click());
+  // One handler for both: the only difference is that one input asks the phone
+  // for the camera rather than the library.
+  ["#shelfie-file", "#shelfie-camera"].forEach((sel) => {
+    $<HTMLInputElement>(sel).addEventListener("change", (e) => {
+      const input = e.target as HTMLInputElement;
+      const f = input.files?.[0];
+      input.value = "";   // so picking the same file twice fires both times
+      if (f) loadShelfiePhoto(f);
+    });
+  });
+  $<HTMLButtonElement>("#shelfie-restart").addEventListener("click", () => {
+    shelfieSource = null; shelfieRows = [];
+    $("#shelfie-stage-pick").hidden = false;
+    $("#shelfie-stage-review").hidden = true;
+  });
+  $<HTMLButtonElement>("#shelfie-import").addEventListener("click", importShelfie);
+  $("#shelfie-rows").addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-row-action]");
+    if (!btn) return;
+    const index = Number(btn.closest<HTMLElement>(".shelfie-row")!.dataset.row);
+    harvestShelfieFields();
+    const act = btn.dataset.rowAction;
+    if (act === "lookup") { lookupShelfieRow(index); return; }
+    const r = shelfieRows[index];
+    if (!r) return;
+    if (act === "keep") r.decision = r.decision === "keep" ? "undecided" : "keep";
+    else if (act === "skip") r.decision = r.decision === "skip" ? "undecided" : "skip";
+    renderShelfieRows();
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -4828,6 +5659,7 @@ function wireStars(container: HTMLElement, onSet: (v: number) => void) {
 function showModal(id: string) { $("#" + id).hidden = false; }
 function closeModals() {
   stopScan();
+  stopSpineCamera();
   resetTimer(false); // keep a running session alive so it can resume on reopen
   stopClubPoll(); // also closes any open club WebSocket
   $$(".modal-backdrop").forEach((m) => (m.hidden = true));
@@ -5068,7 +5900,16 @@ function onMainClick(e: MouseEvent) {
   if (actBtn) {
     const action = actBtn.dataset.action;
     if (action === "dismiss-check") { $("#owned-check-result").hidden = true; return; }
-    if (action === "scan-add") { openBookModal({ status: "want" }); $<HTMLInputElement>("#f-isbn").value = actBtn.dataset.isbn || ""; if ($<HTMLInputElement>("#f-isbn").value) handleFetch(); return; }
+    if (action === "scan-add") {
+      openBookModal({ status: "want" });
+      $<HTMLInputElement>("#f-isbn").value = actBtn.dataset.isbn || "";
+      // Prefilled from the verdict, then the lookup fills the rest in. handleFetch
+      // leaves a field alone once it has a value, so these survive it.
+      $<HTMLInputElement>("#f-series").value = actBtn.dataset.series || "";
+      $<HTMLInputElement>("#f-series-num").value = actBtn.dataset.seriesNum || "";
+      if ($<HTMLInputElement>("#f-isbn").value) handleFetch();
+      return;
+    }
     const book = state.books.find((b) => b.id === actBtn.dataset.id);
     if (!book) return;
     if (action === "log") openLogModal(book);
@@ -5114,8 +5955,18 @@ function onMainClick(e: MouseEvent) {
 }
 
 function init() {
+  // Spine photos live in IndexedDB, not the shelf blob. Read the index up front
+  // so a shelf draw can ask "does this book have one" without awaiting, then
+  // drop the photos of books that are no longer here — an import that rebuilds
+  // the library would otherwise leave its old pictures behind for good.
+  Spines.loadSpineIndex().then(() => {
+    paintShelfPhotos($("#library-wrap"));
+    return Spines.pruneSpinePhotos(state.books.map((b) => b.id));
+  }).catch(() => { /* no image storage in this browser — the drawn spines stand */ });
   // Loaded by tests.html (which has no app shell) — expose helpers, skip UI wiring.
   if (!document.getElementById("main")) return;
+  wireSpineModal();
+  wireShelfieModal();
   // Bottom nav (main tabs) — event-delegated so re-rendering the bar is fine.
   $("#bottom-nav").addEventListener("click", (e) => {
     const item = (e.target as HTMLElement).closest<HTMLElement>(".bn-item");
@@ -5180,6 +6031,7 @@ function init() {
     else if (act === "lend-return") { const who = book.lentTo; book.lentTo = ""; book.lentAt = null; commit(); toast("↩", "Welcome back!", `“${book.title}” returned from ${who}`); }
     else if (act === "start") { book.status = "reading"; book.startedAt = new Date().toISOString(); commit(); toast("📖", "Started reading", book.title); }
     else if (act === "delete") { if (confirm(`Remove “${book.title}” from your bookshelf? This can't be undone.`)) { state.books = state.books.filter((x) => x.id !== book.id); currentDetailId = null; goBackFromBook(); commit(); toast("🗑", "Removed", book.title); } }
+    else if (act === "spine") { openSpineModal(book); }
     else if (act === "share-card") { shareBookCard(book); }
     else if (act === "export-md") { downloadText(slugify(book.title) + "-journal.md", bookMarkdown(book)); toast("⬇️", "Journal exported", book.title + " as Markdown"); }
     else if (act === "edit-log") { const lg = book.logs.find((x) => x.id === btn.dataset.log); if (lg) openLogModal(book, lg); }
@@ -5602,7 +6454,7 @@ export const BookshelfAPI = {
 window.BookshelfAPI = BookshelfAPI; // kept on window for console + backwards-compat
 
 // Pure(ish) helpers exposed for the no-build test harness (tests.html).
-window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, derived, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, holdMovedTooFar };
+window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, shelfVerdict, seriesMatches, parseSeriesString, derived, Spines, Shelfie, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, holdMovedTooFar };
 
 document.addEventListener("DOMContentLoaded", init);
 document.addEventListener("DOMContentLoaded", initReader); // reader wires up second, matching the old script order

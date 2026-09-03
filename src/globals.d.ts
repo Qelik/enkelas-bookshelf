@@ -87,7 +87,9 @@ interface Window {
   EReader?: unknown;
 
   // Test/debug hooks (tests.html harness — keep these working).
-  __test?: Record<string, Function>;
+  /** The pure functions tests.html exercises. Values, not just functions:
+   *  `Spines` is a whole module namespace. */
+  __test?: Record<string, unknown>;
   __authorMatches?: Function;
   __checkScannedBook?: Function;
   __decodeEAN13Canvas?: Function;

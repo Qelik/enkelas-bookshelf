@@ -4,7 +4,7 @@
 // lib.webworker types `self` as a plain WorkerGlobalScope; re-view it as the
 // service-worker scope so skipWaiting/clients/event types check correctly.
 const sw = self;
-const CACHE = "enkelas-bookshelf-v51";
+const CACHE = "enkelas-bookshelf-v52";
 const SHELL = [
     "./",
     "./index.html",
@@ -15,6 +15,8 @@ const SHELL = [
     "./styles.css",
     "./app.js",
     "./reader.js",
+    "./spines.js",
+    "./shelfie.js",
     "./vendor/jszip.min.js",
     "./manifest.json",
     "./icon-192.png",

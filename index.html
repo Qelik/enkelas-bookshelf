@@ -141,6 +141,7 @@
         <h2>Books I Own</h2>
         <div class="head-controls">
           <button class="ghost" id="btn-scan-check" title="Scan a barcode in the shop to see if you already have it">📷 Scan to check</button>
+          <button class="ghost" id="btn-shelfie" title="Photograph a whole shelf and add the books it finds">🗄 Scan a shelf</button>
         </div>
       </div>
       <p class="own-hint">Your physical shelf at home — search or scan in the bookshop so you never buy a book twice.</p>
@@ -448,6 +449,91 @@
         <p class="muted" id="scan-hint">Point your camera at the book's barcode (the ISBN on the back).</p>
         <div class="scan-frame"><video id="scan-video" playsinline muted></video></div>
         <div class="modal-foot"><button type="button" class="ghost" data-close-modal>Cancel</button></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SHELFIE — a photo of a whole shelf, read into a review list.
+       Nothing is added until it's confirmed: OCR on a worn spine is wrong often
+       enough that a silent bulk import would corrupt a library built over
+       years, so every row shows the crop it came from and the text read off
+       it. -->
+  <div class="modal-backdrop" id="shelfie-modal" hidden>
+    <div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="shelfie-modal-title">
+      <div class="modal-head">
+        <h3 id="shelfie-modal-title">Scan a shelf</h3>
+        <button class="icon-btn" data-close-modal aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="shelfie-stage-pick">
+          <p class="muted">Take a straight-on photo of one shelf, filling the frame. Every spine it finds comes back as a row you can correct or throw away — nothing is added to your library until you say so.</p>
+          <div class="spine-choices">
+            <button type="button" class="ghost" id="shelfie-use-file">🖼 Choose a shelf photo</button>
+            <button type="button" class="ghost" id="shelfie-use-camera">📷 Take one now</button>
+            <input type="file" id="shelfie-file" accept="image/*" hidden />
+            <input type="file" id="shelfie-camera" accept="image/*" capture="environment" hidden />
+          </div>
+        </div>
+
+        <div id="shelfie-stage-review" hidden>
+          <div class="shelfie-photo"><canvas id="shelfie-canvas"></canvas></div>
+          <p class="shelfie-count" id="shelfie-count"></p>
+          <div id="shelfie-rows" class="shelfie-rows"></div>
+          <div class="modal-foot">
+            <button type="button" class="ghost" id="shelfie-restart">Start over</button>
+            <button type="button" class="primary" id="shelfie-import">Add the kept books</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SPINE PHOTO — camera or library, then a crop whose corners can be dragged -->
+  <div class="modal-backdrop" id="spine-modal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="spine-modal-title">
+      <div class="modal-head">
+        <h3 id="spine-modal-title">Spine photo</h3>
+        <button class="icon-btn" data-close-modal aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="spine-book-name" id="spine-book-name"></p>
+
+        <!-- Two ways in, because the camera isn't always there: no hardware,
+             permission denied, or the book simply isn't to hand. Both arrive at
+             the same crop step, so neither is the second-class path. -->
+        <div id="spine-stage-pick">
+          <div class="spine-choices">
+            <button type="button" class="ghost" id="spine-use-camera">📷 Use the camera</button>
+            <button type="button" class="ghost" id="spine-use-file">🖼 Choose a photo</button>
+            <input type="file" id="spine-file" accept="image/*" hidden />
+          </div>
+          <div class="spine-saved" id="spine-saved" hidden>
+            <img id="spine-saved-img" alt="" />
+            <button type="button" class="mini danger" id="spine-remove">🗑 Remove this photo</button>
+          </div>
+          <p class="muted spine-warn">Spine photos are kept in this browser only — they're far too big to sync, so they won't follow you to another device.</p>
+        </div>
+
+        <div id="spine-stage-camera" hidden>
+          <p class="muted">Stand the book up, line its spine inside the guide, then capture.</p>
+          <div class="spine-frame" id="spine-frame">
+            <video id="spine-video" playsinline muted></video>
+            <div class="spine-guide" id="spine-guide"></div>
+          </div>
+          <div class="modal-foot">
+            <button type="button" class="ghost" id="spine-camera-back">Back</button>
+            <button type="button" class="primary" id="spine-shoot">Capture</button>
+          </div>
+        </div>
+
+        <div id="spine-stage-crop" hidden>
+          <p class="muted">Drag the corners onto the spine — drag the middle to move the whole crop.</p>
+          <canvas id="spine-canvas"></canvas>
+          <div class="modal-foot">
+            <button type="button" class="ghost" id="spine-crop-back">Start over</button>
+            <button type="button" class="primary" id="spine-save">Save spine</button>
+          </div>
+        </div>
       </div>
     </div>
   </div>

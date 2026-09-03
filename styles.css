@@ -246,6 +246,7 @@ label { font-size: 13px; font-weight: 600; display: block; margin-bottom: 4px; }
   display: flex; flex-direction: column; max-height: 100%; overflow: hidden;
 }
 .modal.small { max-width: 460px; }
+.modal.wide { max-width: 780px; }
 @keyframes pop { from { transform: translateY(8px) scale(.98); opacity: 0; } to { transform: none; opacity: 1; } }
 .modal-head { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; padding: 18px 22px; border-bottom: 1px solid var(--line); }
 .modal-head h3 { margin: 0; font-size: 19px; }
@@ -316,7 +317,6 @@ html[data-theme="dark"] .onboard-step:hover { background: rgba(255,255,255,.05);
 .reader-diag button { margin-top: 12px; width: 100%; background: rgba(255,255,255,.1); color: #f3ece0; border: 1px solid rgba(255,255,255,.22); }
 
 /* Bookstore Companion (Series Brain, Library Map, Should-I-Buy) */
-.own-verdict-series { margin: 8px 0 0; font-size: 13.5px; color: var(--ink-soft); }
 .own-loc { margin: 2px 0 0; font-size: 12.5px; color: var(--ink-soft); }
 .owned-filters { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; align-items: center; }
 .ghost.active { background: var(--accent); color: #fff; border-color: var(--accent); }
@@ -653,6 +653,51 @@ html[data-theme="dark"] .view-toggle button.active { background: var(--accent); 
 .scan-frame { border-radius: 12px; overflow: hidden; background: #000; aspect-ratio: 4/3; display: flex; align-items: center; justify-content: center; }
 .scan-frame video { width: 100%; height: 100%; object-fit: cover; }
 
+/* ---------- Spine photos ---------- */
+/* The viewfinder is object-fit: cover, which is why the crop arithmetic has to
+   go through visibleRect() — what's on screen is already a centred window onto
+   the frame, not the whole of it. */
+.spine-frame { position: relative; border-radius: 12px; overflow: hidden; background: #000; aspect-ratio: 3/4; max-height: 58vh; margin: 0 auto 12px; }
+.spine-frame video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.spine-guide { position: absolute; border: 2px solid rgba(255,255,255,.92); border-radius: 4px; box-shadow: 0 0 0 9999px rgba(0,0,0,.42); pointer-events: none; }
+.spine-choices { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.spine-book-name { font-family: var(--serif); font-size: 16px; margin: 0 0 10px; }
+.spine-warn { font-size: 12.5px; margin: 10px 0 0; }
+.spine-saved { display: flex; align-items: center; gap: 14px; margin: 4px 0 0; }
+.spine-saved img { height: 132px; width: auto; border-radius: 3px; box-shadow: var(--shadow-sm); }
+#spine-canvas { display: block; width: 100%; max-height: 58vh; border-radius: 10px; background: #14100c; touch-action: none; margin-bottom: 12px; }
+/* A photographed spine replaces the drawn one, so the shelf shows the real
+   book. The title stays hidden behind it — it's printed on the picture. */
+.spine.photo { background-image: var(--spine-photo); background-size: 100% 100%; background-repeat: no-repeat; }
+.spine.photo .spine-title { display: none; }
+.spine.photo::before { opacity: .45; }
+
+/* ---------- Shelfie ---------- */
+/* The review list is the feature: every row carries the crop it came from and
+   the text read off it, because a row you can only accept on faith is how a
+   bulk import destroys a library. */
+.shelfie-photo { border-radius: 10px; overflow: hidden; background: #14100c; margin-bottom: 10px; }
+#shelfie-canvas { display: block; width: 100%; height: auto; }
+.shelfie-count { font-size: 13.5px; color: var(--ink-soft); margin: 0 0 12px; }
+.shelfie-rows { display: grid; gap: 10px; }
+.shelfie-row { display: grid; grid-template-columns: 46px 1fr auto; gap: 12px; align-items: start;
+  border: 1px solid var(--line); border-radius: 10px; padding: 10px; background: var(--paper); }
+.shelfie-row.skipped { opacity: .45; }
+.shelfie-row.dupe { border-color: #d9c08a; background: #f7efdc; }
+html[data-theme="dark"] .shelfie-row.dupe { background: #322a18; border-color: #6a5a34; }
+.shelfie-crop { width: 46px; height: 150px; object-fit: cover; border-radius: 3px; background: #14100c; box-shadow: var(--shadow-sm); }
+.shelfie-fields { display: grid; gap: 6px; min-width: 0; }
+.shelfie-fields input { width: 100%; }
+.shelfie-read { font-size: 12px; color: var(--ink-soft); font-style: italic; overflow-wrap: anywhere; }
+.shelfie-note { font-size: 12.5px; color: #9a4a2c; font-weight: 600; }
+html[data-theme="dark"] .shelfie-note { color: #e0a183; }
+.shelfie-row-actions { display: grid; gap: 6px; justify-items: stretch; }
+@media (max-width: 560px) {
+  .shelfie-row { grid-template-columns: 38px 1fr; }
+  .shelfie-crop { width: 38px; height: 120px; }
+  .shelfie-row-actions { grid-column: 1 / -1; grid-auto-flow: column; }
+}
+
 /* ---------- Timer ---------- */
 .timer { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
 .timer-read { font-family: var(--serif); font-size: 20px; color: var(--accent); }
@@ -844,6 +889,15 @@ body.book-open .app-header, body.book-open .stats-strip, body.book-open .subnav,
 .own-verdict.partial { border-color: #d9c08a; background: #f7efdc; }
 html[data-theme="dark"] .own-verdict.have { background: #26301f; border-color: #4a5c42; }
 html[data-theme="dark"] .own-verdict.partial { background: #322a18; border-color: #6a5a34; }
+/* The verdict's notes. Each is one fact with its own tone, rather than a
+   paragraph, so the warnings stay findable when there are five of them. */
+.verdict-notes { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 5px; }
+.vn { display: flex; gap: 8px; align-items: baseline; font-size: 13.5px; color: var(--ink-soft); }
+.vn-emoji { flex: none; }
+.vn.good { color: #3d6b45; }
+.vn.warning { color: #9a4a2c; font-weight: 600; }
+html[data-theme="dark"] .vn.good { color: #8fc39a; }
+html[data-theme="dark"] .vn.warning { color: #e0a183; }
 .book-page-bar { position: sticky; top: var(--safe-top); z-index: 30; background: var(--paper); padding: 10px 0; margin-bottom: 4px; }
 .book-page-bar .mini { padding: 11px 18px; font-size: 15.5px; font-weight: 600; border-radius: 10px; }
 .detail-review { font-style: italic; white-space: pre-wrap; font-size: 14px; color: var(--ink); }
