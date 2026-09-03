@@ -459,6 +459,23 @@ struct ProgressTabView: View {
                             }
                         }
                     }
+                    // "58 of 71" says nothing about what's left to go for. Name
+                    // the nearest one, which is the only part that's actionable.
+                    if let next = badges.nearest(1).first {
+                        Divider()
+                        HStack(spacing: 10) {
+                            Text(next.emoji).font(.title3)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Next: \(next.title)").font(.subheadline.weight(.medium))
+                                Text(next.detail).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                            if next.target > 1 {
+                                Text("\(next.value)/\(next.target)")
+                                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                     HStack {
                         Text("See all").font(.subheadline)
                         Image(systemName: "chevron.right").font(.caption)
@@ -472,6 +489,36 @@ struct ProgressTabView: View {
     }
 }
 
+/// One badge, in a list. Shared by the full ladder and the "almost there" pick,
+/// so the two can't drift apart.
+struct BadgeRow: View {
+    let badge: Badge
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Text(badge.emoji)
+                .font(.title)
+                .opacity(badge.unlocked ? 1 : 0.3)
+                .grayscale(badge.unlocked ? 0 : 1)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(badge.title).font(.subheadline.weight(.medium))
+                Text(badge.detail).font(.caption).foregroundStyle(.secondary)
+                if !badge.unlocked, badge.target != .max, badge.target > 1 {
+                    ProgressView(value: badge.progress).tint(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+            if badge.unlocked {
+                Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
+            } else if badge.target != .max, badge.target > 1 {
+                Text("\(badge.value)/\(badge.target)")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 3)
+    }
+}
+
 /// Every badge, earned or not — locked ones show what they'd take.
 struct BadgesView: View {
     @Environment(\.themeBackground) private var background
@@ -482,30 +529,27 @@ struct BadgesView: View {
 
     var body: some View {
         List {
+            // Within reach, before the full ladder — with most of them earned,
+            // the interesting question is which ones are still going.
+            let nearest = badges.nearest(3)
+            if !nearest.isEmpty {
+                Section("Almost there") {
+                    ForEach(nearest) { badge in
+                        BadgeRow(badge: badge)
+                    }
+                }
+            }
             ForEach(Badge.Group.allCases, id: \.self) { group in
                 let badges = badges.filter { $0.group == group }
                 if !badges.isEmpty {
-                    Section(group.label) {
+                    Section {
                         ForEach(badges) { badge in
-                            HStack(spacing: 14) {
-                                Text(badge.emoji)
-                                    .font(.title)
-                                    .opacity(badge.unlocked ? 1 : 0.3)
-                                    .grayscale(badge.unlocked ? 0 : 1)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(badge.title).font(.subheadline.weight(.medium))
-                                    Text(badge.detail).font(.caption).foregroundStyle(.secondary)
-                                    if !badge.unlocked, badge.target != .max {
-                                        ProgressView(value: badge.progress).tint(.secondary)
-                                    }
-                                }
-                                Spacer(minLength: 0)
-                                if badge.unlocked {
-                                    Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
-                                }
-                            }
-                            .padding(.vertical, 3)
+                            BadgeRow(badge: badge)
                         }
+                    } header: {
+                        // The count per shelf, so a group that's finished reads
+                        // as finished rather than as more of the same.
+                        Text("\(group.label) · \(badges.filter(\.unlocked).count)/\(badges.count)")
                     }
                 }
             }

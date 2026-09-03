@@ -244,18 +244,14 @@
     <!-- ACHIEVEMENTS -->
     <section class="view" id="view-achievements" hidden>
       <div class="view-head"><h2>Achievements</h2></div>
-      <div class="ach-group">
-        <h3>📄 Pages read <span id="ach-pages-value" class="muted"></span></h3>
-        <div class="badge-grid" id="badges-pages"></div>
+      <div class="goal-metric" id="ach-summary"></div>
+      <div class="ach-group" id="ach-nearly" hidden>
+        <h3>🎯 Almost there</h3>
+        <div class="badge-grid" id="badges-nearly"></div>
       </div>
-      <div class="ach-group">
-        <h3>📚 Books finished <span id="ach-books-value" class="muted"></span></h3>
-        <div class="badge-grid" id="badges-books"></div>
-      </div>
-      <div class="ach-group">
-        <h3>✨ Special</h3>
-        <div class="badge-grid" id="badges-special"></div>
-      </div>
+      <!-- One group per BADGE_GROUPS entry, built in renderAchievements() so a
+           new shelf of badges needs no edit here. -->
+      <div id="ach-groups"></div>
     </section>
 
     <!-- COMMUNITY RECOMMENDATIONS — shared, voteable, per category -->

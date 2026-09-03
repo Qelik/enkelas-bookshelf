@@ -18,7 +18,7 @@ const LASTEXPORT_KEY = "enkelas-last-export";
 const BACKUPNAG_KEY = "enkelas-backup-nag";
 const CONFLICTLOG_KEY = "enkelas-conflict-log";
 const SCHEMA_VERSION = 1;
-const APP_VERSION = "2026.08.14"; // bump alongside the sw.js CACHE version on each release
+const APP_VERSION = "2026.09.03"; // bump alongside the sw.js CACHE version on each release
 const DAY = 86400000;
 // URL of the Cloudflare sync worker. Empty = no accounts/sync (app stays fully local).
 // Set after deploy; a per-device override can be set via localStorage "enkelas-sync-api".
@@ -36,6 +36,8 @@ const PAGE_MILESTONES = [
   { n: 10000, emoji: "🐉", title: "Page Dragon",      desc: "10,000 pages read" },
   { n: 25000, emoji: "🌌", title: "Lost in Worlds",   desc: "25,000 pages read" },
   { n: 50000, emoji: "👑", title: "Reading Royalty",  desc: "50,000 pages read" },
+  { n: 75000, emoji: "🗺️", title: "Cartographer",     desc: "75,000 pages read" },
+  { n: 100000, emoji: "🪐", title: "Six Figures",     desc: "100,000 pages read" },
 ];
 const BOOK_MILESTONES = [
   { n: 1,   emoji: "🎉", title: "First Book",     desc: "Finished your 1st book" },
@@ -44,6 +46,32 @@ const BOOK_MILESTONES = [
   { n: 25,  emoji: "🎖️", title: "Bibliophile",     desc: "Finished 25 books" },
   { n: 50,  emoji: "🏆", title: "Shelf Master",    desc: "Finished 50 books" },
   { n: 100, emoji: "💎", title: "Centurion",       desc: "Finished 100 books" },
+  { n: 150, emoji: "🪶", title: "Chronicler",      desc: "Finished 150 books" },
+  { n: 200, emoji: "🗿", title: "Monument",        desc: "Finished 200 books" },
+  { n: 300, emoji: "🏰", title: "Private Library", desc: "Finished 300 books" },
+];
+// Longest-run based, like the badges themselves. 3/7/30 are the original three;
+// the rest extend the same ladder so a long habit still has somewhere to go.
+const STREAK_MILESTONES = [
+  { n: 3,   emoji: "🔥", title: "On a Roll" },
+  { n: 7,   emoji: "📅", title: "Weekly Habit" },
+  { n: 14,  emoji: "🌙", title: "Fortnight" },
+  { n: 30,  emoji: "🚀", title: "Unstoppable" },
+  { n: 60,  emoji: "🧗", title: "Two Months Deep" },
+  { n: 100, emoji: "🎆", title: "Hundred Days Running" },
+  { n: 365, emoji: "🗓️", title: "A Year Unbroken" },
+];
+// The shelves of badges, in display order. Must stay in step with Badge.Group in
+// the iOS core: a badge filed under a group one client doesn't know about would
+// simply vanish there.
+const BADGE_GROUPS = [
+  { id: "pages",    emoji: "📄", label: "Pages read" },
+  { id: "books",    emoji: "📚", label: "Books finished" },
+  { id: "streaks",  emoji: "🔥", label: "Streaks" },
+  { id: "variety",  emoji: "🌍", label: "Variety" },
+  { id: "curation", emoji: "📝", label: "Notes and quotes" },
+  { id: "habits",   emoji: "⏰", label: "Habits" },
+  { id: "special",  emoji: "✨", label: "Milestones" },
 ];
 
 // Goodreads "Bookshelves" are folders (statuses, "why-did-i-read-this",
@@ -53,6 +81,17 @@ const BOOK_MILESTONES = [
 const JUNK_TAG = /^(to-read|currently-reading|read|did-not-finish|dnf|abandoned|why-did-i(-.*)?)$/i;
 const SERIES_TAG = /^series?[-_: ]+(.+)$/i;
 function isJunkTag(tag: string) { return JUNK_TAG.test(tag) || SERIES_TAG.test(tag); }
+
+// The kind list is shared with `ShelfObjectKind` in BookshelfCore and has to
+// stay in step: a kind only one client knows is a kind the other one drops.
+// NOTE: same as JUNK_TAG above — this has to be declared before
+// `state = loadState()`, because normalize() reads it. Declared below it, a
+// saved shelf with so much as one plant on it threw on load and the app
+// silently "started fresh", i.e. threw the whole shelf away.
+const SHELF_OBJECT_KINDS = [
+  "plant", "stackedBooks", "candle", "bookend", "photo", "clock",
+  "cat", "crystal", "bust", "dragonPerched", "dragonCoiled",
+];
 
 // ---------------------------------------------------------------------------
 // State
@@ -280,12 +319,6 @@ function loadState() {
 // Without this, opening the browser once would wipe every object off the shelf
 // and sync that deletion back to the phone.
 //
-// The kind list is shared with `ShelfObjectKind` in BookshelfCore and has to
-// stay in step: a kind only one client knows is a kind the other one drops.
-const SHELF_OBJECT_KINDS = [
-  "plant", "stackedBooks", "candle", "bookend", "photo", "clock",
-  "cat", "crystal", "bust", "dragonPerched", "dragonCoiled",
-];
 function normalizeShelfObjects(raw: unknown): ShelfObject[] {
   if (!Array.isArray(raw)) return [];
   return raw.reduce<ShelfObject[]>((out, o: any) => {
@@ -1031,26 +1064,210 @@ function estimateFinish(book: Book) {
   return { date: d, daysLeft };
 }
 
+// One walk of the shelf, for every badge that counts something other than pages
+// or books finished. The behaviour badges want quotes, journal entries, moods,
+// session minutes, hours of the day and per-day page totals — asking for each
+// separately would walk every log a dozen times over.
+interface BadgeFacts {
+  pagesRead: number;
+  finished: number;
+  days: Set<number>;
+  authors: Set<string>;
+  genres: Set<string>;
+  decades: Set<number>;
+  formats: Set<string>;
+  initials: Set<string>;
+  longestSeries: number;
+  oldestPublished: number | null;
+  biggestBook: number;
+  quotes: number;
+  journal: number;
+  vocab: number;
+  characters: number;
+  reviews: number;
+  rated: number;
+  oneStar: boolean;
+  abandoned: boolean;
+  collections: Set<string>;
+  shelfObjects: number;
+  notedSessions: number;
+  sessions: number;
+  minutes: number;
+  moods: Set<string>;
+  bestSitting: number;
+  bestDay: number;
+  earlyBird: boolean;
+  midnight: boolean;
+  fullWeekend: boolean;
+  reReads: number;
+  sameDayFinish: boolean;
+}
+function badgeFacts() { return derived("badgeFacts", () => badgeFactsFrom(state.books, state.shelfObjects || [])); }
+// Pure over its arguments rather than reading `state`, so the whole tally is
+// exercisable from tests.html — these are the numbers the iOS core has to agree
+// with, and the only way to check that is to be able to run them on a fixture.
+function badgeFactsFrom(books: Book[], shelfObjects: ShelfObject[]): BadgeFacts {
+  const f: BadgeFacts = {
+    pagesRead: 0, finished: 0, days: new Set(), authors: new Set(), genres: new Set(),
+    decades: new Set(), formats: new Set(), initials: new Set(), longestSeries: 0,
+    oldestPublished: null, biggestBook: 0, quotes: 0, journal: 0, vocab: 0, characters: 0,
+    reviews: 0, rated: 0, oneStar: false, abandoned: false, collections: new Set(),
+    shelfObjects: shelfObjects.length, notedSessions: 0, sessions: 0,
+    minutes: 0, moods: new Set(), bestSitting: 0, bestDay: 0, earlyBird: false,
+    midnight: false, fullWeekend: false, reReads: 0, sameDayFinish: false,
+  };
+  const seriesCounts: Record<string, number> = {};
+  const perDay: Record<number, number> = {};
+
+  books.forEach((b) => {
+    f.quotes += (b.quotes || []).length;
+    f.journal += (b.journal || []).length;
+    f.vocab += (b.vocab || []).length;
+    f.characters += (b.characters || []).length;
+    (b.collections || []).forEach((c) => { if (c) f.collections.add(c.toLowerCase()); });
+    if (b.rating) f.rated++;
+    if (Number(b.rating) === 1) f.oneStar = true;
+    f.reReads = Math.max(f.reReads, Number(b.readCount) || 0);
+    // A book put down on purpose, with a reason: deliberate, not a failure.
+    if (b.status === "dnf" && b.dnfReason && b.dnfReason.trim()) f.abandoned = true;
+
+    b.logs.forEach((l) => {
+      const pages = Number(l.pages) || 0;
+      f.sessions++;
+      f.pagesRead += pages;
+      f.minutes += Number(l.minutes) || 0;
+      f.bestSitting = Math.max(f.bestSitting, pages);
+      if (l.note && l.note.trim()) f.notedSessions++;
+      if (l.mood && l.mood.trim()) f.moods.add(l.mood.trim().toLowerCase());
+      const d = new Date(l.date);
+      if (isNaN(d.getTime())) return;
+      const day = startOfDay(d);
+      f.days.add(day);
+      perDay[day] = (perDay[day] || 0) + pages;
+      // Local hour, like the day buckets: a sitting at half past midnight in
+      // Lisbon isn't a dawn one because UTC says so.
+      const hour = d.getHours();
+      if (hour < 7) f.earlyBird = true;
+      if (hour >= 23) f.midnight = true;
+    });
+
+    if (b.status !== "finished") return;
+    f.finished++;
+    if (b.review && b.review.trim()) f.reviews++;
+    f.formats.add(b.format);
+    f.biggestBook = Math.max(f.biggestBook, Number(b.totalPages) || 0);
+    const author = (b.author || "").trim();
+    if (author) {
+      f.authors.add(author.toLowerCase());
+      const first = author[0].toUpperCase();
+      if (/\p{L}/u.test(first)) f.initials.add(first);
+    }
+    (b.tags || []).forEach((t) => { if (t) f.genres.add(t.toLowerCase()); });
+    if (b.publishedYear) {
+      f.decades.add(Math.floor(b.publishedYear / 10));
+      f.oldestPublished = f.oldestPublished === null ? b.publishedYear : Math.min(f.oldestPublished, b.publishedYear);
+    }
+    const series = (b.seriesName || "").trim().toLowerCase();
+    if (series) {
+      seriesCounts[series] = (seriesCounts[series] || 0) + 1;
+      f.longestSeries = Math.max(f.longestSeries, seriesCounts[series]);
+    }
+    if (b.startedAt && b.finishedAt && startOfDay(new Date(b.startedAt)) === startOfDay(new Date(b.finishedAt))) {
+      f.sameDayFinish = true;
+    }
+  });
+
+  f.bestDay = Object.values(perDay).reduce((m, v) => Math.max(m, v), 0);
+  // Both halves of one weekend. Saturday is day 6, and the Sunday that follows
+  // it is the next day — not any Sunday in the set.
+  f.fullWeekend = Array.from(f.days).some((day) => new Date(day).getDay() === 6 && f.days.has(shiftDay(day, 1)));
+  return f;
+}
+
 function computeBadges() { return derived("computeBadges", computeBadgesUncached); }
 function computeBadgesUncached() {
-  const tp = totalPagesRead();
-  const bf = booksFinished().length;
+  const f = badgeFacts();
   const goal = state.settings.goal;
-  const goalDone = goal && goal.target > 0 && booksFinishedInYear(goal.year) >= goal.target;
-  const list = [];
-  PAGE_MILESTONES.forEach((m) => list.push({ id: "pages-" + m.n, group: "pages", ...m, value: tp, target: m.n, unlocked: tp >= m.n }));
-  BOOK_MILESTONES.forEach((m) => list.push({ id: "books-" + m.n, group: "books", ...m, value: bf, target: m.n, unlocked: bf >= m.n }));
-  list.push({ id: "goal-" + goal.year, group: "special", emoji: "🎯", title: "Goal Crusher", desc: "Hit your " + goal.year + " reading goal", value: booksFinishedInYear(goal.year), target: goal.target, unlocked: !!goalDone });
-  const firstRated = state.books.some((b) => b.rating);
-  list.push({ id: "first-rating", group: "special", emoji: "🌟", title: "Critic", desc: "Rated your first book", value: firstRated ? 1 : 0, target: 1, unlocked: firstRated });
-  const streak = readingStreak();
-  [
-    { d: 3, emoji: "🔥", title: "On a Roll", desc: "3-day reading streak" },
-    { d: 7, emoji: "📅", title: "Weekly Habit", desc: "7-day reading streak" },
-    { d: 30, emoji: "🚀", title: "Unstoppable", desc: "30-day reading streak" },
-  ].forEach((s) => list.push({ id: "streak-" + s.d, group: "special", emoji: s.emoji, title: s.title, desc: s.desc, value: streak.longest, target: s.d, unlocked: streak.longest >= s.d }));
+  const streak = streakFromDays(f.days);
+  const list: { id: string; group: string; emoji: string; title: string; desc: string; value: number; target: number; unlocked: boolean }[] = [];
+  const add = (id: string, group: string, emoji: string, title: string, desc: string, value: number, target: number) =>
+    list.push({ id, group, emoji, title, desc, value, target, unlocked: value >= target });
+  // A badge that either has happened or hasn't — no half-way to show.
+  const flag = (id: string, group: string, emoji: string, title: string, desc: string, done: boolean) =>
+    add(id, group, emoji, title, desc, done ? 1 : 0, 1);
+
+  PAGE_MILESTONES.forEach((m) => add("pages-" + m.n, "pages", m.emoji, m.title, m.desc, f.pagesRead, m.n));
+  BOOK_MILESTONES.forEach((m) => add("books-" + m.n, "books", m.emoji, m.title, m.desc, f.finished, m.n));
+  // Streak badges measure the *longest* run, not the current one — losing a
+  // streak shouldn't take a badge away that was genuinely earned.
+  STREAK_MILESTONES.forEach((m) => add("streak-" + m.n, "streaks", m.emoji, m.title, m.n + "-day reading streak", streak.longest, m.n));
+
+  // Variety — what she reads, not how much.
+  add("genres-10", "variety", "🎭", "Genre Hopper", "Finished books in 10 genres", f.genres.size, 10);
+  add("genres-20", "variety", "🧬", "Omnivore", "Finished books in 20 genres", f.genres.size, 20);
+  add("authors-10", "variety", "👥", "Ten Voices", "Finished 10 different authors", f.authors.size, 10);
+  add("authors-50", "variety", "🏟️", "Fifty Voices", "Finished 50 different authors", f.authors.size, 50);
+  add("initials-10", "variety", "🔤", "A to Z", "Authors starting with 10 different letters", f.initials.size, 10);
+  add("formats-all", "variety", "🎛️", "Every Format", "Finished a paper book, an ebook and an audiobook", f.formats.size, 3);
+  add("decades-5", "variety", "⏳", "Five Decades", "Finished books from 5 decades", f.decades.size, 5);
+  add("decades-10", "variety", "🏺", "A Century Apart", "Finished books from 10 decades", f.decades.size, 10);
+  flag("pre1900", "variety", "🪔", "Classicist", "Finished something written before 1900", (f.oldestPublished ?? 9999) < 1900);
+  add("series-3", "variety", "🔗", "Series Devotee", "Finished 3 books in one series", f.longestSeries, 3);
+  add("series-7", "variety", "🧶", "Saga Reader", "Finished 7 books in one series", f.longestSeries, 7);
+  flag("everest", "variety", "🏔️", "Everest", "Finished an 800-page book", f.biggestBook >= 800);
+
+  // Notes and quotes — the shelf as a scrapbook.
+  add("quotes-1", "curation", "💬", "First Quote", "Saved a quote", f.quotes, 1);
+  add("quotes-25", "curation", "🪞", "Commonplace Book", "Saved 25 quotes", f.quotes, 25);
+  add("journal-1", "curation", "🗒️", "First Note", "Wrote a journal entry", f.journal, 1);
+  add("journal-50", "curation", "📔", "Journal Keeper", "Wrote 50 journal entries", f.journal, 50);
+  add("vocab-10", "curation", "🧠", "Word Hoard", "Noted 10 new words", f.vocab, 10);
+  add("characters-5", "curation", "🕵️", "Cast List", "Noted 5 characters", f.characters, 5);
+  add("reviews-25", "curation", "📰", "Regular Reviewer", "Reviewed 25 books", f.reviews, 25);
+  add("rated-25", "curation", "🌠", "Star Giver", "Rated 25 books", f.rated, 25);
+  flag("onestar", "curation", "🗯️", "Honest Critic", "Gave a one-star rating", f.oneStar);
+  flag("dnf-said-why", "curation", "🚪", "Life's Too Short", "Put a book down and said why", f.abandoned);
+  add("collections-3", "curation", "🗂️", "Curator", "Sorted books into 3 collections", f.collections.size, 3);
+  add("shelf-objects-5", "curation", "🪴", "Interior Decorator", "Put 5 things on your shelf", f.shelfObjects, 5);
+  add("noted-20", "curation", "🖊️", "Margin Notes", "Left a note on 20 sittings", f.notedSessions, 20);
+
+  // Habits — when and how she reads.
+  flag("early-bird", "habits", "🌅", "Early Bird", "Read before 7am", f.earlyBird);
+  flag("midnight", "habits", "🌜", "Midnight Reader", "Read after 11pm", f.midnight);
+  flag("weekend", "habits", "🛋️", "Whole Weekend", "Read both days of one weekend", f.fullWeekend);
+  flag("day-200", "habits", "🏃", "Marathon Day", "200 pages in one day", f.bestDay >= 200);
+  flag("day-500", "habits", "🌪️", "Whirlwind", "500 pages in one day", f.bestDay >= 500);
+  flag("sitting-150", "habits", "🪑", "One Sitting", "150 pages in a single sitting", f.bestSitting >= 150);
+  add("minutes-600", "habits", "🎧", "Ten Hours In", "10 hours of timed reading", Math.floor(f.minutes), 600);
+  add("minutes-3000", "habits", "🎙️", "Fifty Hours In", "50 hours of timed reading", Math.floor(f.minutes), 3000);
+  add("sessions-100", "habits", "⏱️", "A Hundred Sittings", "Logged 100 reading sessions", f.sessions, 100);
+  add("sessions-500", "habits", "🧾", "Five Hundred Sittings", "Logged 500 reading sessions", f.sessions, 500);
+  add("days-100", "habits", "🌤️", "Hundred Days Read", "Read on 100 different days", f.days.size, 100);
+  add("days-365", "habits", "🌞", "A Year of Days", "Read on 365 different days", f.days.size, 365);
+  add("reread-2", "habits", "🔁", "Second Time Around", "Read a book twice", f.reReads, 2);
+  add("reread-3", "habits", "♾️", "Old Friend", "Read a book three times", f.reReads, 3);
+  add("moods-5", "habits", "🎨", "Many Moods", "Logged 5 different moods", f.moods.size, 5);
+  flag("one-day-read", "habits", "🎬", "One-Day Read", "Started and finished a book in a day", f.sameDayFinish);
+
+  // Milestones. A goal target of zero is "no goal", not "a goal of nothing" —
+  // Infinity keeps it locked rather than unlocking on day one for everybody.
+  add("goal-" + goal.year, "special", "🎯", "Goal Crusher", "Hit your " + goal.year + " reading goal",
+    booksFinishedInYear(goal.year), goal.target > 0 ? goal.target : Infinity);
+  flag("first-rating", "special", "🌟", "Critic", "Rated your first book", f.rated > 0);
   return list;
 }
+
+// The locked badges closest to being earned. Someone sitting on "58 of 71"
+// learns nothing from the count — what they want is which ones are in reach.
+// Ties break towards the smaller target, then by id, so the list is stable.
+function nearestBadges(limit = 3) {
+  return computeBadges()
+    .filter((b) => !b.unlocked && isFinite(b.target))
+    .map((b) => ({ ...b, pct: b.target > 0 ? Math.min(1, b.value / b.target) : 0 }))
+    .sort((a, b) => b.pct - a.pct || a.target - b.target || a.id.localeCompare(b.id))
+    .slice(0, limit);
+}
+
 function checkNewBadges() {
   const badges = computeBadges();
   if (knownBadges.size === 0) { badges.forEach((b) => { if (b.unlocked) knownBadges.add(b.id); }); return; }
@@ -1885,20 +2102,50 @@ function authorHTML(list: Book[]) {
       </div>`).join("");
 }
 
+function badgeHTML(b: { emoji: string; title: string; desc: string; value: number; target: number; unlocked: boolean }) {
+  // No counter on a badge with nothing to count towards: a one-step badge would
+  // read "0 / 1", and one gated on a goal that isn't set has no sensible
+  // "x of ∞". Both already say the ask in their description.
+  const prog = b.unlocked || b.target <= 1 || !isFinite(b.target)
+    ? "" : `<div class="b-prog">${num(b.value)} / ${num(b.target)}</div>`;
+  return `
+      <div class="badge ${b.unlocked ? "unlocked" : "locked"}">
+        <div class="emoji">${b.emoji}</div><div class="b-title">${esc(b.title)}</div>
+        <div class="b-desc">${esc(b.desc)}</div>${prog}
+      </div>`;
+}
 function renderAchievements() {
   const badges = computeBadges();
-  const groups: Record<string, HTMLElement> = { pages: $("#badges-pages"), books: $("#badges-books"), special: $("#badges-special") };
-  Object.values(groups).forEach((el) => (el.innerHTML = ""));
-  badges.forEach((b) => {
-    const next = b.unlocked ? "" : `<div class="b-prog">${num(b.value)} / ${num(b.target)}</div>`;
-    groups[b.group].insertAdjacentHTML("beforeend", `
-        <div class="badge ${b.unlocked ? "unlocked" : "locked"}">
-          <div class="emoji">${b.emoji}</div><div class="b-title">${esc(b.title)}</div>
-          <div class="b-desc">${esc(b.desc)}</div>${next}
-        </div>`);
-  });
-  $("#ach-pages-value").textContent = "· " + num(totalPagesRead()) + " total";
-  $("#ach-books-value").textContent = "· " + num(booksFinished().length) + " total";
+  const earned = badges.filter((b) => b.unlocked).length;
+  const pct = badges.length ? (earned / badges.length) * 100 : 0;
+  $("#ach-summary").innerHTML = `
+      <div class="gm-head"><span>${num(earned)} of ${num(badges.length)} badges earned</span><span>${Math.round(pct)}%</span></div>
+      <div class="progress"><span style="width:${pct}%"></span></div>`;
+
+  // What's still in reach, first. With most of the shelf earned, the count
+  // says nothing and the near-misses are the whole point.
+  const nearest = nearestBadges(4);
+  $("#ach-nearly").hidden = nearest.length === 0;
+  $("#badges-nearly").innerHTML = nearest.map(badgeHTML).join("");
+
+  // The groups are built from BADGE_GROUPS rather than from fixed markup, so a
+  // new shelf of badges needs no matching edit to index.html.
+  const totals: Record<string, string> = {
+    pages: num(totalPagesRead()) + " read",
+    books: num(booksFinished().length) + " finished",
+    streaks: num(readingStreak().longest) + "-day best",
+  };
+  $("#ach-groups").innerHTML = BADGE_GROUPS.map((g) => {
+    const mine = badges.filter((b) => b.group === g.id);
+    if (!mine.length) return "";
+    const done = mine.filter((b) => b.unlocked).length;
+    const extra = totals[g.id] ? " · " + totals[g.id] : "";
+    return `
+      <div class="ach-group">
+        <h3>${g.emoji} ${esc(g.label)} <span class="muted">· ${done} / ${mine.length}${esc(extra)}</span></h3>
+        <div class="badge-grid">${mine.map(badgeHTML).join("")}</div>
+      </div>`;
+  }).join("");
 }
 
 // ---------------------------------------------------------------------------
@@ -5355,7 +5602,7 @@ export const BookshelfAPI = {
 window.BookshelfAPI = BookshelfAPI; // kept on window for console + backwards-compat
 
 // Pure(ish) helpers exposed for the no-build test harness (tests.html).
-window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, derived, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, holdMovedTooFar };
+window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, derived, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, holdMovedTooFar };
 
 document.addEventListener("DOMContentLoaded", init);
 document.addEventListener("DOMContentLoaded", initReader); // reader wires up second, matching the old script order

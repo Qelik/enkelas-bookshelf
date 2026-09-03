@@ -155,6 +155,167 @@ struct AchievementsTests {
         #expect(rated.badges(now: Self.now, calendar: Self.calendar).first { $0.id == "first-rating" }?.unlocked == true)
     }
 
+    // MARK: - The badges beyond pages and books
+
+    /// A shelf that trips every behaviour badge worth tripping, so one fixture
+    /// can check the whole tally rather than a badge at a time. The web app's
+    /// `badgeFactsFrom` runs on the same numbers in tests.html.
+    static func busyShelf() -> WireState {
+        var paper = book(id: "p", pages: 820, finished: day(-40), started: day(-60),
+                         rating: 5, tags: ["Fantasy", "Adventure"], review: "Loved it",
+                         published: 1887, logs: [(day(-40), 210)])
+        paper.author = "Ursula Le Guin"
+        paper.format = .physical
+        paper.seriesName = "Earthsea"
+        paper.readCount = 3
+        paper.quotes = [WireQuote(id: "q1", text: "A quote", page: 10, at: nil)]
+        paper.journal = [WireJournalEntry(id: "j1", date: ISO8601.string(from: day(-40)), page: 10, text: "A thought")]
+        paper.vocab = [WireVocabEntry(id: "v1", word: "ansible", def: "a radio", page: 12)]
+        paper.characters = [WireCharacter(id: "c1", name: "Ged", desc: "a wizard")]
+        paper.collections = ["Favourites", "Re-reads"]
+
+        var ebook = book(id: "e", pages: 200, finished: day(-9), started: day(-9),
+                         tags: ["Horror"], published: 1965, logs: [(day(-9), 200)])
+        ebook.author = "Bram Stoker"
+        ebook.format = .ebook
+
+        var audio = book(id: "a", pages: 300, finished: day(-2), started: day(-8),
+                         rating: 1, tags: ["Memoir"], published: 2021)
+        audio.author = "Carl Sagan"
+        audio.format = .audio
+        // 07:30 and 23:30 local, plus a Saturday and the Sunday after it.
+        let saturday = calendar.nextDate(after: day(-30), matching: DateComponents(weekday: 7),
+                                         matchingPolicy: .nextTime, direction: .backward)!
+        audio.logs = [
+            WireReadingLog(id: "a-l0", date: ISO8601.string(from: day(-3).addingTimeInterval(6 * 3600)),
+                           pages: 30, minutes: 400, mood: "Happy", note: "On the bus"),
+            WireReadingLog(id: "a-l1", date: ISO8601.string(from: day(-3).addingTimeInterval(23.5 * 3600)),
+                           pages: 40, minutes: 300, mood: "Sleepy", note: ""),
+            WireReadingLog(id: "a-l2", date: ISO8601.string(from: saturday.addingTimeInterval(12 * 3600)),
+                           pages: 20, minutes: 0, mood: "Calm", note: ""),
+            WireReadingLog(id: "a-l3", date: ISO8601.string(from: calendar.date(byAdding: .day, value: 1, to: saturday)!.addingTimeInterval(12 * 3600)),
+                           pages: 20, minutes: 0, mood: "Quiet", note: ""),
+        ]
+
+        var dropped = book(id: "d", status: .dnf, pages: 400)
+        dropped.dnfReason = "Not going anywhere"
+        dropped.author = "Somebody Else"
+
+        return state([paper, ebook, audio, dropped], goal: ["year": .number(2026)])
+    }
+
+    @Test("the shelf is tallied in one pass, and the tally is what the badges read")
+    func badgeFactsTally() {
+        let f = Self.busyShelf().badgeFacts(calendar: Self.calendar)
+
+        #expect(f.finished == 3)
+        #expect(f.pagesRead == 520)                 // 210 + 200 + 30 + 40 + 20 + 20
+        #expect(f.authors.count == 3, "the abandoned book's author doesn't count as read")
+        #expect(f.genres == ["fantasy", "adventure", "horror", "memoir"])
+        #expect(f.decades == [188, 196, 202])
+        #expect(f.formats == [.physical, .ebook, .audio])
+        #expect(f.initials == ["U", "B", "C"])
+        #expect(f.longestSeries == 1)
+        #expect(f.oldestPublished == 1887)
+        #expect(f.biggestBook == 820)
+
+        #expect(f.quotes == 1)
+        #expect(f.journal == 1)
+        #expect(f.vocab == 1)
+        #expect(f.characters == 1)
+        #expect(f.reviews == 1)
+        #expect(f.rated == 2)
+        #expect(f.oneStar)
+        #expect(f.abandoned, "a book put down with a reason given")
+        #expect(f.collections == ["favourites", "re-reads"])
+        #expect(f.notedSessions == 1)
+
+        #expect(f.sessions == 6)
+        #expect(f.minutes == 700)
+        #expect(f.moods == ["happy", "sleepy", "calm", "quiet"])
+        #expect(f.bestSitting == 210)
+        #expect(f.bestDay == 210)
+        #expect(f.reReads == 3)
+        #expect(f.sameDayFinish, "the ebook was started and finished on one day")
+        #expect(f.earlyBird, "a 6am sitting")
+        #expect(f.midnight, "a 23:30 sitting")
+        #expect(f.fullWeekend, "both halves of one weekend")
+    }
+
+    @Test("the behaviour badges unlock off that tally")
+    func behaviourBadges() {
+        let badges = Self.busyShelf().badges(now: Self.now, calendar: Self.calendar)
+        func unlocked(_ id: String) -> Bool? { badges.first { $0.id == id }?.unlocked }
+
+        #expect(unlocked("formats-all") == true)
+        #expect(unlocked("pre1900") == true)
+        #expect(unlocked("everest") == true)
+        #expect(unlocked("decades-5") == false)
+        #expect(unlocked("quotes-1") == true)
+        #expect(unlocked("journal-1") == true)
+        #expect(unlocked("onestar") == true)
+        #expect(unlocked("dnf-said-why") == true)
+        #expect(unlocked("collections-3") == false)   // two, not three
+        #expect(unlocked("early-bird") == true)
+        #expect(unlocked("midnight") == true)
+        #expect(unlocked("weekend") == true)
+        #expect(unlocked("day-200") == true)
+        #expect(unlocked("day-500") == false)
+        #expect(unlocked("sitting-150") == true)
+        #expect(unlocked("minutes-600") == true)
+        #expect(unlocked("minutes-3000") == false)
+        #expect(unlocked("reread-3") == true)
+        #expect(unlocked("moods-5") == false)         // four
+        #expect(unlocked("one-day-read") == true)
+    }
+
+    @Test("nothing on the shelf means nothing unlocked, and nothing crashes")
+    func emptyShelfUnlocksNothing() {
+        let badges = Self.state([]).badges(now: Self.now, calendar: Self.calendar)
+        #expect(!badges.isEmpty)
+        #expect(badges.allSatisfy { !$0.unlocked }, "an empty shelf has earned nothing")
+        // Every badge is filed on a shelf the UI knows how to draw.
+        #expect(Set(badges.map(\.group)).isSubset(of: Set(Badge.Group.allCases)))
+        // Ids are what "already seen this one" is keyed on, so a duplicate would
+        // silently swallow a badge's unlock notice.
+        #expect(Set(badges.map(\.id)).count == badges.count, "badge ids are unique")
+    }
+
+    @Test("a badge that can't be reached shows no progress instead of dividing by a goal of nothing")
+    func unreachableBadgeHasNoBar() {
+        let badges = Self.state([], goal: ["target": .number(0)]).badges(now: Self.now, calendar: Self.calendar)
+        let goal = badges.first { $0.id.hasPrefix("goal-") }
+        #expect(goal?.target == .max)
+        #expect(goal?.progress == 0)
+    }
+
+    @Test("almost-there picks the closest locked badges, nearest first")
+    func nearestBadges() {
+        // 490 of 500 pages, and one book of five.
+        let state = Self.state([
+            Self.book(id: "a", finished: Self.day(-3), logs: [(Self.day(-3), 490)]),
+        ])
+        let badges = state.badges(now: Self.now, calendar: Self.calendar)
+        let nearest = badges.nearest(3)
+
+        #expect(nearest.count == 3)
+        #expect(nearest.first?.id == "pages-500", "98% of the way there")
+        #expect(nearest.allSatisfy { !$0.unlocked })
+        // Descending closeness, and never the goal badge nobody can reach.
+        #expect(zip(nearest, nearest.dropFirst()).allSatisfy { $0.progress >= $1.progress })
+        #expect(!nearest.contains { $0.target == .max })
+    }
+
+    @Test("the streak ladder keeps the web app's ids so an earned badge stays earned")
+    func streakLadderIds() {
+        let badges = Self.state([]).badges(now: Self.now, calendar: Self.calendar)
+        let ids = badges.filter { $0.group == .streaks }.map(\.id)
+        #expect(ids.prefix(4) == ["streak-3", "streak-7", "streak-14", "streak-30"])
+        // The three the web app shipped with are still filed under the same ids;
+        // renaming one would re-fire its "achievement unlocked" toast.
+        #expect(Set(ids).isSuperset(of: ["streak-3", "streak-7", "streak-30"]))
+    }
+
     // MARK: - Challenges
 
     @Test("challenges match the web app's rules")

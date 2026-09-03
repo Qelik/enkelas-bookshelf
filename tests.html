@@ -281,6 +281,99 @@
         eq(missed, 0, "no bucket lost its day key");
       });
 
+      // --- badge facts -------------------------------------------------------
+      // The tally every badge past "pages" and "books" is counted from. The iOS
+      // core computes the same numbers from the same shelf in
+      // AchievementsTests.badgeFactsTally — if these two ever disagree, one of
+      // the clients is lying to her about what she's earned.
+      function bfDay(offset) { return T.shiftDay(T.startOfDay(new Date()), offset); }
+      function bfAt(offset, hours) { return new Date(bfDay(offset) + hours * 3600000).toISOString(); }
+      function bfLog(id, pages, iso, minutes, mood, note) {
+        return { id: id, date: iso, pages: pages, minutes: minutes || 0, mood: mood || "", note: note || "" };
+      }
+      function busyShelf() {
+        // The Saturday nearest behind a month ago, and the Sunday after it.
+        var sat = bfDay(-30);
+        while (new Date(sat).getDay() !== 6) sat = T.shiftDay(sat, -1);
+        return [
+          {
+            id: "p", status: "finished", author: "Ursula Le Guin", format: "physical",
+            totalPages: 820, publishedYear: 1887, rating: 5, review: "Loved it",
+            tags: ["Fantasy", "Adventure"], seriesName: "Earthsea", readCount: 3,
+            collections: ["Favourites", "Re-reads"],
+            quotes: [{ id: "q1", text: "A quote", page: 10, at: null }],
+            journal: [{ id: "j1", date: bfAt(-40, 12), page: 10, text: "A thought" }],
+            vocab: [{ id: "v1", word: "ansible", def: "a radio", page: 12 }],
+            characters: [{ id: "c1", name: "Ged", desc: "a wizard" }],
+            startedAt: bfAt(-60, 12), finishedAt: bfAt(-40, 12),
+            logs: [bfLog("p-l0", 210, bfAt(-40, 12))],
+          },
+          {
+            id: "e", status: "finished", author: "Bram Stoker", format: "ebook",
+            totalPages: 200, publishedYear: 1965, tags: ["Horror"],
+            startedAt: bfAt(-9, 9), finishedAt: bfAt(-9, 21),
+            logs: [bfLog("e-l0", 200, bfAt(-9, 12))],
+          },
+          {
+            id: "a", status: "finished", author: "Carl Sagan", format: "audio",
+            totalPages: 300, publishedYear: 2021, rating: 1, tags: ["Memoir"],
+            startedAt: bfAt(-8, 12), finishedAt: bfAt(-2, 12),
+            logs: [
+              bfLog("a-l0", 30, bfAt(-3, 6), 400, "Happy", "On the bus"),
+              bfLog("a-l1", 40, bfAt(-3, 23.5), 300, "Sleepy"),
+              bfLog("a-l2", 20, new Date(sat + 12 * 3600000).toISOString(), 0, "Calm"),
+              bfLog("a-l3", 20, new Date(T.shiftDay(sat, 1) + 12 * 3600000).toISOString(), 0, "Quiet"),
+            ],
+          },
+          { id: "d", status: "dnf", author: "Somebody Else", totalPages: 400, dnfReason: "Not going anywhere", logs: [] },
+        ];
+      }
+      function sorted(set) { return Array.from(set).sort(); }
+
+      test("badgeFactsFrom tallies the shelf in one pass", function () {
+        var f = T.badgeFactsFrom(busyShelf(), []);
+        eq(f.finished, 3, "three finished");
+        eq(f.pagesRead, 520, "210 + 200 + 30 + 40 + 20 + 20");
+        eq(f.authors.size, 3, "the abandoned book's author doesn't count as read");
+        eq(sorted(f.genres), ["adventure", "fantasy", "horror", "memoir"], "genres");
+        eq(sorted(f.decades), [188, 196, 202], "decades");
+        eq(f.formats.size, 3, "paper, ebook and audio");
+        eq(sorted(f.initials), ["B", "C", "U"], "author initials");
+        eq(f.oldestPublished, 1887, "oldest published year");
+        eq(f.biggestBook, 820, "the fattest finished book");
+        eq([f.quotes, f.journal, f.vocab, f.characters], [1, 1, 1, 1], "things written down");
+        eq([f.reviews, f.rated], [1, 2], "reviews and ratings");
+        assert(f.oneStar, "a one-star rating was given");
+        assert(f.abandoned, "a book put down with a reason given");
+        eq(f.collections.size, 2, "two collections, not three");
+        eq([f.sessions, f.notedSessions], [6, 1], "sessions, and the ones with notes");
+        eq(f.minutes, 700, "timed minutes");
+        eq(f.moods.size, 4, "four distinct moods");
+        eq([f.bestSitting, f.bestDay], [210, 210], "biggest sitting and biggest day");
+        eq(f.reReads, 3, "read three times");
+        assert(f.sameDayFinish, "the ebook was started and finished on one day");
+        assert(f.earlyBird, "a 6am sitting");
+        assert(f.midnight, "a 23:30 sitting");
+        assert(f.fullWeekend, "both halves of one weekend");
+      });
+
+      test("badgeFactsFrom survives a shelf with nothing on it", function () {
+        var f = T.badgeFactsFrom([], []);
+        eq([f.finished, f.pagesRead, f.sessions, f.bestDay], [0, 0, 0, 0], "all zero");
+        eq(f.oldestPublished, null, "no oldest book, rather than year zero");
+        assert(!f.fullWeekend && !f.earlyBird && !f.sameDayFinish, "nothing flagged");
+      });
+
+      test("a full weekend means one weekend, not a Saturday and some other Sunday", function () {
+        var sat = bfDay(-30);
+        while (new Date(sat).getDay() !== 6) sat = T.shiftDay(sat, -1);
+        var lone = [{ id: "x", status: "reading", totalPages: 300, logs: [
+          bfLog("x-0", 10, new Date(sat + 12 * 3600000).toISOString()),
+          bfLog("x-1", 10, new Date(T.shiftDay(sat, -6) + 12 * 3600000).toISOString()), // the Sunday *before*
+        ] }];
+        assert(!T.badgeFactsFrom(lone, []).fullWeekend, "a Saturday and an unrelated Sunday is not a weekend");
+      });
+
       // --- derived-value cache -----------------------------------------------
       // Heavy derivations (streaks, page totals, badges) are cached per data
       // epoch so one render pass computes each once. The cache must be exact:
