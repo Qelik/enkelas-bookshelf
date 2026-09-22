@@ -1,0 +1,72 @@
+# Runs the checks that DEPLOY.md and QA.md ask for by hand.
+#
+# This matters more here than in most repos: the root wrangler.jsonc is wired to
+# Cloudflare Workers Builds, which deploys the sync worker from the ROOT config on
+# every push to main. Nothing else stands between a bad commit and production.
+#
+# Two jobs because the suites need different machines: the browser harness wants
+# Chrome (cheap on Linux), the Swift core wants a Mac.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A second push supersedes the first; no point finishing a run for a commit that
+# is already behind.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: Web (type-check, build, preflight, browser tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - run: npm ci
+
+      - name: Type-check app, sw, and worker programs
+        run: npm run check
+
+      # The emitted JS at the repo root is what GitHub Pages actually serves, and
+      # it is committed rather than built on deploy. So "I edited src/*.ts and
+      # forgot to rebuild" ships a site that does not contain the change at all —
+      # the one mistake this layout makes easy. Rebuild and demand no diff.
+      - name: Committed JS is up to date with src/
+        run: |
+          npm run build
+          git diff --exit-code -- app.js reader.js spines.js shelfie.js sw.js \
+            || { echo "::error::Committed JS differs from a fresh build of src/. Run 'npm run build' and commit the output."; exit 1; }
+
+      - name: Preflight checklist
+        run: node scripts/preflight.mjs
+
+      # scripts/run-tests.sh serves the folder and reads the summary out of
+      # tests.html in headless Chrome. ubuntu-latest ships Chrome preinstalled;
+      # print the version so a missing browser is obvious in the log rather than
+      # showing up as the script's "no Chrome found" exit.
+      - name: Browser data-logic tests (tests.html)
+        run: |
+          google-chrome --version
+          bash scripts/run-tests.sh
+
+  ios:
+    name: iOS core (swift test)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # BookshelfCore is a plain SwiftPM package — the app target needs Xcode, but
+      # all the logic worth testing (sync, achievements, shelf verdict, ePub,
+      # normalizer golden file) lives here and builds with swift alone.
+      - name: Run BookshelfCore tests
+        working-directory: ios/BookshelfCore
+        run: swift test
