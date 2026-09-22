@@ -1122,9 +1122,10 @@
 
   <div class="toast-stack" id="toast-stack"></div>
 
-  <!-- JSZip stays a classic script (runs at parse time, before the module
-       graph). app.js is the single module entry; it imports reader.js. -->
-  <script src="vendor/jszip.min.js"></script>
+  <!-- app.js is the single module entry. JSZip is NOT loaded here any more:
+       97KB that only the ePub reader needs, so reader.ts injects it on the first
+       book open (sw.js still precaches it, so that works offline). The reader,
+       the shelf-photo importer and the spine tools load on demand too. -->
   <script type="module" src="app.js"></script>
 </body>
 </html>

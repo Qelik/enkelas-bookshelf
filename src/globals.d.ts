@@ -3,7 +3,7 @@
  * (tests.html harness + console debugging). This file has no imports/exports,
  * so everything here is global to the whole program. */
 
-// --- Vendored JSZip (classic script tag, loaded before the module graph) ----
+// --- Vendored JSZip (injected on demand by reader.ts, not a parse-time tag) --
 
 interface JSZipObject {
   name: string;
@@ -78,7 +78,8 @@ interface Window {
   showOpenFilePicker?(options?: OpenFilePickerOptions): Promise<FileSystemFileHandle[]>;
   showSaveFilePicker?(options?: SaveFilePickerOptions): Promise<FileSystemFileHandle>;
 
-  /** Vendored classic script; also reachable as the bare global `JSZip`. */
+  /** Vendored unzipper, injected by reader.ts on the first ePub open (never at
+   *  startup); also reachable as the bare global `JSZip`. */
   JSZip?: JSZipStatic;
 
   /** Public API app.ts exports and mirrors here for console/backwards-compat. */

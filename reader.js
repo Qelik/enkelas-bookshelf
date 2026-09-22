@@ -124,10 +124,33 @@ async function epubUsage() {
 // ---------------------------------------------------------------------------
 // ePub parsing
 // ---------------------------------------------------------------------------
+/* JSZip is 97KB of the app's cold start and only an ePub ever needs it, so it is
+ * no longer a <script> tag in index.html — it is fetched the first time a book is
+ * opened or uploaded. It is same-origin, so `script-src 'self'` allows injecting
+ * it, and sw.js still precaches the file, so the first open still works offline.
+ *
+ * The promise is cached, but a FAILED load clears it: someone who lost the
+ * network mid-fetch gets to try again by tapping the book, rather than having
+ * every later attempt fail on a rejected promise from minutes ago. */
+let jszipLoad = null;
+function loadJSZip() {
+    if (window.JSZip)
+        return Promise.resolve(window.JSZip);
+    if (!jszipLoad) {
+        jszipLoad = new Promise((resolve, reject) => {
+            const s = document.createElement("script");
+            s.src = "vendor/jszip.min.js";
+            s.onload = () => (window.JSZip
+                ? resolve(window.JSZip)
+                : reject(new Error("jszip.min.js loaded but defined no JSZip")));
+            s.onerror = () => reject(new Error("Couldn't load the ePub unzipper — check your connection."));
+            document.head.appendChild(s);
+        }).catch((e) => { jszipLoad = null; throw e; });
+    }
+    return jszipLoad;
+}
 async function parseEpub(buf) {
-    if (!window.JSZip)
-        throw new Error("JSZip missing");
-    const zip = await JSZip.loadAsync(buf);
+    const zip = await (await loadJSZip()).loadAsync(buf);
     const containerFile = zip.file("META-INF/container.xml");
     if (!containerFile)
         throw new Error("Not an ePub (no container.xml)");

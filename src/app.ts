@@ -3,9 +3,42 @@
  * optionally synced to a real bookshelf.json file via the File System Access API.
  */
 
-import { EReader, initReader } from "./reader.js";
 import * as Spines from "./spines.js";
-import * as Shelfie from "./shelfie.js";
+/* reader.js is ~60KB and paints an overlay most sessions never open, so it is
+ * imported on demand instead of at startup. Every caller below is already async
+ * or fire-and-forget, so nothing had to change shape to wait for it.
+ *
+ * initReader() runs here, on first load, rather than on DOMContentLoaded: every
+ * listener it attaches lives inside the reader's own overlay, so there is no
+ * window in which a tap can reach a control the module hasn't wired up yet.
+ *
+ * A failed import clears the cache, so the next tap retries rather than
+ * inheriting a rejected promise from minutes ago. window.EReader therefore
+ * appears at first open, not at startup — console-only, nothing reads it. */
+let readerLoad: Promise<typeof import("./reader.js")> | null = null;
+function loadReader() {
+  if (!readerLoad) {
+    readerLoad = import("./reader.js")
+      .then((m) => { m.initReader(); return m; })
+      .catch((e: any) => { readerLoad = null; throw e; });
+  }
+  return readerLoad;
+}
+import type { ShelfieCandidate, Quad as ShelfieQuad } from "./shelfie.js";
+
+/* The shelf-photo importer is the one feature that has to walk every pixel of a
+ * photograph, and it is reached from exactly one button. Holding it out of the
+ * startup bundle costs a single await on the way into the modal — and the modal
+ * is already an explicit, deliberate action.
+ *
+ * Non-null assertions below are load-bearing but safe: openShelfieModal is the
+ * only door into this flow and it awaits the module before showing anything, so
+ * nothing that touches `Shelfie` can run while it is still null. */
+let Shelfie: typeof import("./shelfie.js") | null = null;
+async function loadShelfie() {
+  if (!Shelfie) Shelfie = await import("./shelfie.js");
+  return Shelfie;
+}
 import type { AppState, Auth, Book, BookStatus, ChartItem, Club, ClubComment, ClubMember, OLDoc, ReadingLog, RecRow, ShelfObject, SyncStatus } from "./types.js";
 
 // ---------------------------------------------------------------------------
@@ -20,7 +53,7 @@ const LASTEXPORT_KEY = "enkelas-last-export";
 const BACKUPNAG_KEY = "enkelas-backup-nag";
 const CONFLICTLOG_KEY = "enkelas-conflict-log";
 const SCHEMA_VERSION = 1;
-const APP_VERSION = "2026.09.03b"; // bump alongside the sw.js CACHE version on each release
+const APP_VERSION = "2026.09.22"; // bump alongside the sw.js CACHE version on each release
 const DAY = 86400000;
 // URL of the Cloudflare sync worker. Empty = no accounts/sync (app stays fully local).
 // Set after deploy; a per-device override can be set via localStorage "enkelas-sync-api".
@@ -3343,14 +3376,16 @@ function renderBackupHealth() {
   // usage() rather than exportAll(): this only needs a count and a total, and
   // exportAll pulls every ePub's ArrayBuffer out of IndexedDB — which this panel
   // was doing on every render while Settings sat open.
-  if (EReader && EReader.usage) {
-    EReader.usage().then(({ count, bytes }) => {
+  // Opening Settings is a deliberate action, so pulling the reader module in
+  // here costs nothing at startup.
+  {
+    loadReader().then((r) => r.EReader.usage()).then(({ count, bytes }) => {
       const el = $("#bh-epubs");
       if (!el || !count) return;
       const size = bytes >= 1024 * 1024 ? (bytes / (1024 * 1024)).toFixed(1) + " MB" : Math.max(1, Math.round(bytes / 1024)) + " KB";
       el.hidden = false;
       el.lastElementChild!.textContent = count + " ePub" + (count === 1 ? "" : "s") + " in the eReader (" + size + ") — only “Export everything” includes these.";
-    }).catch(() => { /* ignore */ });
+    }).catch(() => { /* no reader, no ePubs to report */ });
   }
 }
 function openConflicts() {
@@ -5395,9 +5430,15 @@ function wireSpineModal() {
 // and one that quietly corrupts a library built over years.
 
 let shelfieSource: HTMLCanvasElement | null = null;
-let shelfieRows: Shelfie.ShelfieCandidate[] = [];
+let shelfieRows: ShelfieCandidate[] = [];
 
 async function openShelfieModal() {
+  try {
+    await loadShelfie();
+  } catch (e: any) {
+    toast("⚠️", "Shelf scanner unavailable", "Check your connection and try again.");
+    return;
+  }
   shelfieSource = null;
   shelfieRows = [];
   $("#shelfie-stage-pick").hidden = false;
@@ -5422,7 +5463,7 @@ async function loadShelfiePhoto(file: File) {
   // Let the stage paint before the detector runs — it walks every pixel, and a
   // frozen modal with no explanation reads as a hang.
   await new Promise((r) => setTimeout(r, 30));
-  const quads = Shelfie.findSpines(shelfieSource);
+  const quads = Shelfie!.findSpines(shelfieSource);
   drawShelfiePhoto(quads);
 
   const pixels = Spines.readPixels(shelfieSource);
@@ -5431,7 +5472,7 @@ async function loadShelfiePhoto(file: File) {
     quad,
     // No OCR in the browser — see the note in shelfie.ts. The rows start from
     // the crop and what you type, and the catalogue does the rest.
-    text: Shelfie.parseSpineText([]),
+    text: Shelfie!.parseSpineText([]),
     match: null,
     decision: "undecided" as const,
     duplicateOfId: null,
@@ -5446,14 +5487,14 @@ async function loadShelfiePhoto(file: File) {
  *  `pixels` is passed in rather than read here: a shelf holds thirty spines, and
  *  reading the whole photograph back per crop is what turns a review list into
  *  a hung tab. */
-function cropDataURL(pixels: Spines.Pixels, quad: Shelfie.Quad) {
+function cropDataURL(pixels: Spines.Pixels, quad: ShelfieQuad) {
   const out = Spines.storedSizeFor(Spines.quadPixelSize(quad, { w: pixels.w, h: pixels.h }));
   return Spines.rectifyFrom(pixels, quad, out).toDataURL("image/jpeg", 0.8);
 }
 
 /** The photo with what was found drawn over it, so the list and the shelf can
  *  be compared by eye. */
-function drawShelfiePhoto(quads: Shelfie.Quad[]) {
+function drawShelfiePhoto(quads: ShelfieQuad[]) {
   if (!shelfieSource) return;
   const c = $<HTMLCanvasElement>("#shelfie-canvas");
   const scale = Math.min(1, 900 / shelfieSource.width);
@@ -5525,7 +5566,7 @@ function harvestShelfieFields() {
       usefulLines: Array.from(new Set([...r.text.usefulLines, ...typed])),
       title, author,
     };
-    const existing = Shelfie.existingBookMatching(r, state.books);
+    const existing = Shelfie!.existingBookMatching(r, state.books);
     r.duplicateOfId = existing ? existing.id : null;
   });
 }
@@ -5533,7 +5574,7 @@ function harvestShelfieFields() {
 async function lookupShelfieRow(index: number) {
   const r = shelfieRows[index];
   if (!r) return;
-  const query = Shelfie.spineQuery(r.text);
+  const query = Shelfie!.spineQuery(r.text);
   if (!query) { toast("🔍", "Nothing to look up", "Type what's printed on the spine first."); return; }
   try {
     const docs = await searchOpenLibrary(r.text.title, r.text.author, "");
@@ -5546,7 +5587,7 @@ async function lookupShelfieRow(index: number) {
   // Now the catalogue has named it, ask again — it may know the book by a title
   // she didn't type. A duplicate is thrown away by default; she can still keep
   // it if she genuinely has two copies.
-  const existing = Shelfie.existingBookMatching(r, state.books);
+  const existing = Shelfie!.existingBookMatching(r, state.books);
   r.duplicateOfId = existing ? existing.id : null;
   if (r.duplicateOfId && r.decision === "undecided") r.decision = "skip";
   renderShelfieRows();
@@ -5709,10 +5750,11 @@ async function exportEverything() {
       prefs: { theme: loadTheme() },
       epubs: [] as any[],
     };
-    if (EReader && EReader.exportAll) {
-      const recs = await EReader.exportAll();
-      bundle.epubs = recs.map((r) => Object.assign({}, r, { data: bufToB64(r.data) }));
-    }
+    // Deliberately NOT guarded: if the reader module can't load, this bundle
+    // would be a "full backup" that silently omits every ePub. Let it throw and
+    // say so — the catch below points at the plain backup instead.
+    const recs = await (await loadReader()).EReader.exportAll();
+    bundle.epubs = recs.map((r) => Object.assign({}, r, { data: bufToB64(r.data) }));
     downloadBlob(JSON.stringify(bundle), "enkelas-bookshelf-full.json");
     markExported();
     toast("📦", "Everything exported", state.books.length + " books" + (bundle.epubs.length ? " + " + bundle.epubs.length + " ePub" + (bundle.epubs.length === 1 ? "" : "s") : ""));
@@ -5734,8 +5776,9 @@ function importJSON(file: File) {
       commit();
       knownBadges = new Set(computeBadges().filter((b) => b.unlocked).map((b) => b.id));
       let epubNote = "";
-      if (isFull && Array.isArray(data.epubs) && data.epubs.length && EReader && EReader.importAll) {
+      if (isFull && Array.isArray(data.epubs) && data.epubs.length) {
         try {
+          const { EReader } = await loadReader();
           await EReader.importAll(data.epubs.map((r: any) => Object.assign({}, r, { data: b64ToBuf(r.data) })));
           epubNote = " · " + data.epubs.length + " ePub" + (data.epubs.length === 1 ? "" : "s") + " restored";
         } catch (e2) { epubNote = " · ePubs couldn't be restored"; }
@@ -6156,8 +6199,9 @@ function init() {
 
   // Built-in eReader
   $<HTMLButtonElement>("#btn-ereader").addEventListener("click", () => {
-    if (EReader) EReader.openLibrary();
-    else toast("⚠️", "eReader unavailable", "The reader script didn't load.");
+    loadReader()
+      .then((r) => r.EReader.openLibrary())
+      .catch(() => toast("⚠️", "eReader unavailable", "The reader didn't load — check your connection."));
   });
 
   // Data menu
@@ -6454,7 +6498,7 @@ export const BookshelfAPI = {
 window.BookshelfAPI = BookshelfAPI; // kept on window for console + backwards-compat
 
 // Pure(ish) helpers exposed for the no-build test harness (tests.html).
-window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, shelfVerdict, seriesMatches, parseSeriesString, derived, Spines, Shelfie, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, holdMovedTooFar };
+window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, shelfVerdict, seriesMatches, parseSeriesString, derived, Spines, loadShelfie, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, holdMovedTooFar };
 
 document.addEventListener("DOMContentLoaded", init);
-document.addEventListener("DOMContentLoaded", initReader); // reader wires up second, matching the old script order
+// The reader used to wire up here too; it now loads on first use (see loadReader).

@@ -2,9 +2,41 @@
  * Data lives in a single JSON object, auto-saved to localStorage, and
  * optionally synced to a real bookshelf.json file via the File System Access API.
  */
-import { EReader, initReader } from "./reader.js";
 import * as Spines from "./spines.js";
-import * as Shelfie from "./shelfie.js";
+/* reader.js is ~60KB and paints an overlay most sessions never open, so it is
+ * imported on demand instead of at startup. Every caller below is already async
+ * or fire-and-forget, so nothing had to change shape to wait for it.
+ *
+ * initReader() runs here, on first load, rather than on DOMContentLoaded: every
+ * listener it attaches lives inside the reader's own overlay, so there is no
+ * window in which a tap can reach a control the module hasn't wired up yet.
+ *
+ * A failed import clears the cache, so the next tap retries rather than
+ * inheriting a rejected promise from minutes ago. window.EReader therefore
+ * appears at first open, not at startup — console-only, nothing reads it. */
+let readerLoad = null;
+function loadReader() {
+    if (!readerLoad) {
+        readerLoad = import("./reader.js")
+            .then((m) => { m.initReader(); return m; })
+            .catch((e) => { readerLoad = null; throw e; });
+    }
+    return readerLoad;
+}
+/* The shelf-photo importer is the one feature that has to walk every pixel of a
+ * photograph, and it is reached from exactly one button. Holding it out of the
+ * startup bundle costs a single await on the way into the modal — and the modal
+ * is already an explicit, deliberate action.
+ *
+ * Non-null assertions below are load-bearing but safe: openShelfieModal is the
+ * only door into this flow and it awaits the module before showing anything, so
+ * nothing that touches `Shelfie` can run while it is still null. */
+let Shelfie = null;
+async function loadShelfie() {
+    if (!Shelfie)
+        Shelfie = await import("./shelfie.js");
+    return Shelfie;
+}
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
@@ -17,7 +49,7 @@ const LASTEXPORT_KEY = "enkelas-last-export";
 const BACKUPNAG_KEY = "enkelas-backup-nag";
 const CONFLICTLOG_KEY = "enkelas-conflict-log";
 const SCHEMA_VERSION = 1;
-const APP_VERSION = "2026.09.03b"; // bump alongside the sw.js CACHE version on each release
+const APP_VERSION = "2026.09.22"; // bump alongside the sw.js CACHE version on each release
 const DAY = 86400000;
 // URL of the Cloudflare sync worker. Empty = no accounts/sync (app stays fully local).
 // Set after deploy; a per-device override can be set via localStorage "enkelas-sync-api".
@@ -3975,8 +4007,10 @@ function renderBackupHealth() {
     // usage() rather than exportAll(): this only needs a count and a total, and
     // exportAll pulls every ePub's ArrayBuffer out of IndexedDB — which this panel
     // was doing on every render while Settings sat open.
-    if (EReader && EReader.usage) {
-        EReader.usage().then(({ count, bytes }) => {
+    // Opening Settings is a deliberate action, so pulling the reader module in
+    // here costs nothing at startup.
+    {
+        loadReader().then((r) => r.EReader.usage()).then(({ count, bytes }) => {
             const el = $("#bh-epubs");
             if (!el || !count)
                 return;
@@ -6432,6 +6466,13 @@ function wireSpineModal() {
 let shelfieSource = null;
 let shelfieRows = [];
 async function openShelfieModal() {
+    try {
+        await loadShelfie();
+    }
+    catch (e) {
+        toast("⚠️", "Shelf scanner unavailable", "Check your connection and try again.");
+        return;
+    }
     shelfieSource = null;
     shelfieRows = [];
     $("#shelfie-stage-pick").hidden = false;
@@ -6756,10 +6797,11 @@ async function exportEverything() {
             prefs: { theme: loadTheme() },
             epubs: [],
         };
-        if (EReader && EReader.exportAll) {
-            const recs = await EReader.exportAll();
-            bundle.epubs = recs.map((r) => Object.assign({}, r, { data: bufToB64(r.data) }));
-        }
+        // Deliberately NOT guarded: if the reader module can't load, this bundle
+        // would be a "full backup" that silently omits every ePub. Let it throw and
+        // say so — the catch below points at the plain backup instead.
+        const recs = await (await loadReader()).EReader.exportAll();
+        bundle.epubs = recs.map((r) => Object.assign({}, r, { data: bufToB64(r.data) }));
         downloadBlob(JSON.stringify(bundle), "enkelas-bookshelf-full.json");
         markExported();
         toast("📦", "Everything exported", state.books.length + " books" + (bundle.epubs.length ? " + " + bundle.epubs.length + " ePub" + (bundle.epubs.length === 1 ? "" : "s") : ""));
@@ -6785,8 +6827,9 @@ function importJSON(file) {
             commit();
             knownBadges = new Set(computeBadges().filter((b) => b.unlocked).map((b) => b.id));
             let epubNote = "";
-            if (isFull && Array.isArray(data.epubs) && data.epubs.length && EReader && EReader.importAll) {
+            if (isFull && Array.isArray(data.epubs) && data.epubs.length) {
                 try {
+                    const { EReader } = await loadReader();
                     await EReader.importAll(data.epubs.map((r) => Object.assign({}, r, { data: b64ToBuf(r.data) })));
                     epubNote = " · " + data.epubs.length + " ePub" + (data.epubs.length === 1 ? "" : "s") + " restored";
                 }
@@ -7428,10 +7471,9 @@ function init() {
     setupShelfDnD($("#library-list"));
     // Built-in eReader
     $("#btn-ereader").addEventListener("click", () => {
-        if (EReader)
-            EReader.openLibrary();
-        else
-            toast("⚠️", "eReader unavailable", "The reader script didn't load.");
+        loadReader()
+            .then((r) => r.EReader.openLibrary())
+            .catch(() => toast("⚠️", "eReader unavailable", "The reader didn't load — check your connection."));
     });
     // Data menu
     $("#btn-export").addEventListener("click", exportJSON);
@@ -7879,6 +7921,6 @@ export const BookshelfAPI = {
 };
 window.BookshelfAPI = BookshelfAPI; // kept on window for console + backwards-compat
 // Pure(ish) helpers exposed for the no-build test harness (tests.html).
-window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, shelfVerdict, seriesMatches, parseSeriesString, derived, Spines, Shelfie, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, holdMovedTooFar };
+window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, shelfVerdict, seriesMatches, parseSeriesString, derived, Spines, loadShelfie, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, holdMovedTooFar };
 document.addEventListener("DOMContentLoaded", init);
-document.addEventListener("DOMContentLoaded", initReader); // reader wires up second, matching the old script order
+// The reader used to wire up here too; it now loads on first use (see loadReader).

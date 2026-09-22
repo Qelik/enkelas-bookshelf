@@ -30,7 +30,11 @@
        It is an ES module now, so the harness imports it and runs afterwards. -->
   <script type="module">
     import "./app.js";
-    (function () {
+    // Async because shelfie.js is no longer part of the startup bundle — the app
+    // imports it when the shelf-photo modal opens, and the harness reaches it
+    // through the same loader. Everything after that await still runs in
+    // microtasks, long before the headless runner's time budget.
+    (async function () {
       var T = window.__test;
       var results = [], passed = 0, failed = 0;
 
@@ -814,7 +818,7 @@
       // real spine fails to become a book — which is why the review step exists
       // and why this logic is tested rather than eyeballed. Same cases as the
       // iOS core's ShelfieTests.
-      var SH = T.Shelfie;
+      var SH = await T.loadShelfie();
       function shelfSpine(x, width, top, bottom) {
         return T.Spines.quadFromRect({ x: x, y: top === undefined ? 0.1 : top,
           w: width === undefined ? 0.05 : width,
