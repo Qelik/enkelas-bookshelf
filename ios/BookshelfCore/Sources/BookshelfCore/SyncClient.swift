@@ -87,14 +87,19 @@ public actor SyncClient {
     /// promptly signed the user out on its own. Reading from the token store
     /// per request removes the window instead of narrowing it.
     private let tokenProvider: @Sendable () -> String?
+    /// Called with (the token a request carried, its replacement) when the server
+    /// renews a session past half its life — see `renewedToken()` in worker.ts.
+    private let tokenRenewed: @Sendable (_ sent: String, _ fresh: String) -> Void
 
     public init(
         baseURL: URL = SyncClient.defaultBaseURL,
         session: URLSession? = nil,
-        tokenProvider: @escaping @Sendable () -> String? = { nil }
+        tokenProvider: @escaping @Sendable () -> String? = { nil },
+        onTokenRenewed: @escaping @Sendable (_ sent: String, _ fresh: String) -> Void = { _, _ in }
     ) {
         self.baseURL = baseURL
         self.tokenProvider = tokenProvider
+        self.tokenRenewed = onTokenRenewed
         if let session {
             self.session = session
         } else {
@@ -205,7 +210,8 @@ public actor SyncClient {
         var request = URLRequest(url: baseURL.appending(path: path))
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let token = tokenProvider() { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        let token = tokenProvider()
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         request.httpBody = jsonBody
 
         let data: Data
@@ -220,9 +226,15 @@ public actor SyncClient {
             throw Failure.server(status: 0, message: error.localizedDescription)
         }
 
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let http = response as? HTTPURLResponse
+        let status = http?.statusCode ?? 0
         switch status {
         case 200...299:
+            // Sliding session: a token past half its life comes back replaced, so
+            // a phone that opens the app every couple of weeks is never signed out.
+            if let token, let fresh = http?.value(forHTTPHeaderField: "X-Session-Token"), !fresh.isEmpty {
+                tokenRenewed(token, fresh)
+            }
             return data
         case 401:
             throw Failure.unauthorized

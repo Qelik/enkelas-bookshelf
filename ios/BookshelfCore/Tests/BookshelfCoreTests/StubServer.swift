@@ -23,7 +23,10 @@ final class StubServer: URLProtocol, @unchecked Sendable {
     struct Response {
         var status: Int
         var json: String
-        init(_ status: Int, _ json: String) { self.status = status; self.json = json }
+        var headers: [String: String]
+        init(_ status: Int, _ json: String, headers: [String: String] = [:]) {
+            self.status = status; self.json = json; self.headers = headers
+        }
     }
 
     struct Request: Sendable {
@@ -111,7 +114,7 @@ final class StubServer: URLProtocol, @unchecked Sendable {
             url: request.url!,
             statusCode: response.status,
             httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/json"]
+            headerFields: ["Content-Type": "application/json"].merging(response.headers) { $1 }
         )!
         client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(response.json.utf8))

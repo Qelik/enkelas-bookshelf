@@ -124,6 +124,8 @@ export interface AppState {
 // --- Account / sync ----------------------------------------------------------
 
 export interface AuthUser {
+  /** Missing on sessions saved before the client kept it. */
+  id?: string;
   email: string;
   fullName: string;
 }

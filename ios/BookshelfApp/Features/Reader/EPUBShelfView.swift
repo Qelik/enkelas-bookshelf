@@ -51,6 +51,7 @@ struct EPUBShelfView: View {
                 }
             }
             .themedPage()
+            .signedOutBanner()
             .navigationTitle("Reader")
             .toolbarBackground(background, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)

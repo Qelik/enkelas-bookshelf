@@ -41,12 +41,15 @@ struct AccountSection: View {
                 Button("Delete account", systemImage: "trash", role: .destructive) { showingDelete = true }
             } else {
                 Button("Sign in to sync", systemImage: "person.crop.circle") { showingAuth = true }
-                if case .needsLogin = sync.status {
-                    Label("Your session expired — sign in again to resume syncing. Your books are safe on this device.",
+                if let prev = sync.signedOutAccount {
+                    Label("Your session for \(prev.email) expired. Changes since then are saved only on this device — sign in to sync them.",
                           systemImage: "exclamationmark.circle")
                         .font(.footnote)
                         .foregroundStyle(.orange)
                 }
+            }
+            if let copy = sync.replacedCopy {
+                ReplacedCopyRow(copy: copy)
             }
         } header: {
             Text("Account")
@@ -98,6 +101,46 @@ struct AccountSection: View {
         let pushed = await sync.signOut()
         if !pushed {
             signOutWarning = "Some recent changes couldn't be uploaded before signing out, so they only existed on this device and are now gone. Next time, sync before signing out."
+        }
+    }
+}
+
+/// The undo for a sync that replaced this device's shelf. Lives in Settings so it
+/// outlasts the few seconds the on-screen offer is shown.
+private struct ReplacedCopyRow: View {
+    @Environment(SyncEngine.self) private var sync
+    let copy: SyncEngine.ReplacedCopy
+    @State private var confirmingRestore = false
+    @State private var confirmingDiscard = false
+
+    private var when: String {
+        ISO8601.date(from: copy.at).map { $0.formatted(.relative(presentation: .named)) } ?? "earlier"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(copy.reason == "restore"
+                  ? "This device's copy (\(copy.books) book\(copy.books == 1 ? "" : "s")) was replaced when you restored an earlier one, \(when)."
+                  : "This device's copy (\(copy.books) book\(copy.books == 1 ? "" : "s")) was replaced by the account's \(when).",
+                  systemImage: "arrow.uturn.backward.circle")
+                .font(.footnote)
+            HStack {
+                Button("Restore it") { confirmingRestore = true }
+                Spacer()
+                Button("Discard", role: .destructive) { confirmingDiscard = true }
+            }
+            .buttonStyle(.borderless)
+            .font(.footnote.bold())
+        }
+        .confirmationDialog("Restore this device's earlier bookshelf?", isPresented: $confirmingRestore, titleVisibility: .visible) {
+            Button("Restore \(copy.books) book\(copy.books == 1 ? "" : "s")") { Task { await sync.restoreReplaced() } }
+        } message: {
+            Text("It replaces what's here now and syncs to your account. The version it replaces is kept, so you can switch back.")
+        }
+        .confirmationDialog("Discard the saved copy?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
+            Button("Discard", role: .destructive) { sync.discardReplaced() }
+        } message: {
+            Text("This can't be undone.")
         }
     }
 }
@@ -305,7 +348,7 @@ struct ConflictResolutionView: View {
                     Text(conflict.origin == .signIn
                          ? "This account already has a bookshelf, and this device has one too."
                          : "Your bookshelf was changed on another device since this one last synced.")
-                    Text("They've both changed, so one has to win. Nothing is deleted until you choose.")
+                    Text("They've both changed, so one has to win. Nothing is deleted until you choose, and if you take the account's copy, this device's is kept so you can undo it.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

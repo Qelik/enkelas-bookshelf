@@ -49,6 +49,7 @@ struct CommunityView: View {
                 .background(background)
             }
             .themedPage()
+            .signedOutBanner()
             .navigationTitle("Community")
             .toolbarBackground(background, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)

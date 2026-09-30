@@ -30,6 +30,13 @@ public struct TokenStore: Sendable {
         self.delete = { keychain.delete() }
     }
 
+    /// Store a renewed token, but only if the session that asked for it is still
+    /// the current one. A sign-out or a new sign-in that landed while the request
+    /// was in flight must not be overwritten by the old session's replacement.
+    public func renew(from sent: String, to fresh: String) {
+        if read() == sent { write(fresh) }
+    }
+
     /// For tests and previews. Never touches the Keychain, so a test run leaves
     /// nothing behind in the developer's login keychain.
     public static func inMemory() -> TokenStore {
@@ -108,5 +115,32 @@ public struct AuthUser: Codable, Sendable, Hashable {
 
     public var firstName: String {
         fullName.split(separator: " ").first.map(String.init) ?? fullName
+    }
+
+    /// Whether `other` is this same account signing back in. The id decides when
+    /// both sides have one; an account saved before ids were kept falls back to
+    /// the email, which the server treats case-insensitively too.
+    public func isSameAccount(as other: AuthUser) -> Bool {
+        if !id.isEmpty, !other.id.isEmpty { return id == other.id }
+        return !email.isEmpty && email.lowercased() == other.email.lowercased()
+    }
+}
+
+/// What the client can tell about a session token without the server's secret.
+public enum SessionToken {
+    /// True once the token's `exp` has passed. The payload is readable by anyone;
+    /// only the server can *trust* it, but the client can still notice expiry
+    /// without a round trip — which matters offline, where no 401 ever arrives
+    /// to say so and the shelf keeps collecting changes that won't sync.
+    /// An unreadable token is left for the server to judge.
+    public static func isExpired(_ token: String, now: Date = Date()) -> Bool {
+        guard let part = token.split(separator: ".").first else { return false }
+        var b64 = part.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        b64 += String(repeating: "=", count: (4 - b64.count % 4) % 4)
+        guard let data = Data(base64Encoded: b64),
+              let payload = try? JSONValue.parse(data),
+              let exp = payload["exp"].numberValue
+        else { return false }
+        return exp < now.timeIntervalSince1970
     }
 }

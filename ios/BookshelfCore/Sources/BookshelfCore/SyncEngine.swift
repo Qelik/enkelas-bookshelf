@@ -40,6 +40,16 @@ public final class SyncEngine {
         public var serverBookCount: Int { serverState.books.count }
     }
 
+    /// This device's shelf, kept aside just before a sync replaced it while it
+    /// still held changes the account had never received. The shelf itself is
+    /// on disk; this is what the UI needs to offer it back.
+    public struct ReplacedCopy: Codable, Sendable, Equatable {
+        public var at: String
+        public var books: Int
+        /// "sync", "sign-in" or "restore" — the last when an undo put it aside.
+        public var reason: String
+    }
+
     public struct ConflictEntry: Codable, Identifiable, Sendable {
         public var id = UUID()
         public var at: String
@@ -54,6 +64,16 @@ public final class SyncEngine {
     public private(set) var account: AuthUser?
     public private(set) var lastSyncedAt: Date?
     public private(set) var conflictLog: [ConflictEntry] = []
+    /// Who was signed in when the session lapsed. Non-nil means this device WAS
+    /// syncing and has silently stopped — the case the persistent banner is for.
+    /// Also what lets the next sign-in tell "the same person coming back" (merge
+    /// normally) from "someone else" (ask).
+    public private(set) var signedOutAccount: AuthUser?
+    /// Non-nil while an earlier copy of this device's shelf can be restored.
+    public private(set) var replacedCopy: ReplacedCopy?
+    /// Set the moment a sync replaces unsynced local work, so the UI can offer
+    /// an immediate Undo. The UI clears it when the offer times out.
+    public var undoOffer: ReplacedCopy?
     /// Non-nil while a divergence is waiting on the user. The UI presents it and
     /// calls `resolve(useServer:)`.
     public var pendingConflict: Conflict?
@@ -84,6 +104,7 @@ public final class SyncEngine {
     private let tokens: TokenStore
     private let defaults: UserDefaults
     private let normalizer: Normalizer
+    private let replacedStorage: ShelfStorage
 
     private var pushTask: Task<Void, Never>?
     private var lastPushAt: Date?
@@ -101,7 +122,11 @@ public final class SyncEngine {
             store: store,
             // The client reads the token straight from the store on each request,
             // so there is no window in which it is unset.
-            client: SyncClient(baseURL: SyncClient.configuredBaseURL(defaults), tokenProvider: tokens.read),
+            client: SyncClient(
+                baseURL: SyncClient.configuredBaseURL(defaults),
+                tokenProvider: tokens.read,
+                onTokenRenewed: { tokens.renew(from: $0, to: $1) }
+            ),
             tokens: tokens,
             defaults: defaults
         )
@@ -112,13 +137,17 @@ public final class SyncEngine {
         client: SyncClient = SyncClient(),
         tokens: TokenStore = TokenStore(),
         defaults: UserDefaults = .standard,
-        normalizer: Normalizer = Normalizer()
+        normalizer: Normalizer = Normalizer(),
+        replacedStorage: ShelfStorage = .applicationSupport(filename: "replaced-shelf.json")
     ) {
         self.store = store
         self.client = client
         self.tokens = tokens
         self.defaults = defaults
         self.normalizer = normalizer
+        self.replacedStorage = replacedStorage
+        self.signedOutAccount = defaults.data(forKey: Keys.signedOut).flatMap { try? JSONDecoder().decode(AuthUser.self, from: $0) }
+        self.replacedCopy = defaults.data(forKey: Keys.replaced).flatMap { try? JSONDecoder().decode(ReplacedCopy.self, from: $0) }
 
         self.account = defaults.data(forKey: Keys.account).flatMap { try? JSONDecoder().decode(AuthUser.self, from: $0) }
         self.conflictLog = defaults.data(forKey: Keys.conflictLog).flatMap { try? JSONDecoder().decode([ConflictEntry].self, from: $0) } ?? []
@@ -131,7 +160,12 @@ public final class SyncEngine {
             status = .idle
         } else {
             account = nil
-            status = .signedOut
+            status = signedOutAccount == nil ? .signedOut : .needsLogin
+        }
+        // Expired while the app was closed: say so now rather than on the first
+        // 401, which never comes while the phone is offline.
+        if let token = tokens.read(), account != nil, SessionToken.isExpired(token) {
+            handleAuthExpired()
         }
     }
 
@@ -150,11 +184,20 @@ public final class SyncEngine {
     private enum SignInMode { case signIn, register }
 
     private func adoptSession(_ response: SyncClient.AuthResponse, mode: SignInMode) async throws {
+        // The same account coming back after its session lapsed keeps its sync
+        // base, so an ordinary pull can tell exactly what changed on each side:
+        // this device's offline work goes up without a question, and only a real
+        // two-sided divergence asks. Anyone else starts from no base at all.
+        let resumed = mode == .signIn
+            && syncBase != nil
+            && signedOutAccount?.isSameAccount(as: response.user) == true
+        if !resumed { syncBase = nil }
+        setSignedOut(nil)
         tokens.write(response.token)
         account = response.user
         defaults.set(try? JSONEncoder().encode(response.user), forKey: Keys.account)
         status = .idle
-        await reconcileAfterSignIn(mode: mode)
+        if resumed { await pull() } else { await reconcileAfterSignIn(mode: mode) }
     }
 
     /// Ported from `afterSignIn()`. Four cases, and the fourth is the one that
@@ -203,6 +246,9 @@ public final class SyncEngine {
         account = nil
         defaults.removeObject(forKey: Keys.account)
         defaults.removeObject(forKey: Keys.syncBase)
+        setSignedOut(nil)
+        // A copy of this person's shelf; it leaves with them.
+        discardReplaced()
         status = .signedOut
         if clearLocalShelf {
             store.replace(with: normalizer.defaultState())
@@ -221,12 +267,22 @@ public final class SyncEngine {
     /// that their token is dead.
     public func sessionExpired() { handleAuthExpired() }
 
+    /// The sync base is KEPT. It's what lets the same account signing back in
+    /// merge this device's offline changes instead of asking which copy to throw
+    /// away — clearing it here is what used to turn every expiry into a choice
+    /// between two shelves.
     private func handleAuthExpired() {
+        if let account { setSignedOut(account) }
         tokens.delete()
         account = nil
         defaults.removeObject(forKey: Keys.account)
-        defaults.removeObject(forKey: Keys.syncBase)
         status = .needsLogin
+    }
+
+    private func setSignedOut(_ user: AuthUser?) {
+        signedOutAccount = user
+        if let user { defaults.set(try? JSONEncoder().encode(user), forKey: Keys.signedOut) }
+        else { defaults.removeObject(forKey: Keys.signedOut) }
     }
 
     public func changePassword(current: String, new: String) async throws {
@@ -250,6 +306,8 @@ public final class SyncEngine {
         defaults.removeObject(forKey: Keys.account)
         defaults.removeObject(forKey: Keys.syncBase)
         defaults.removeObject(forKey: Keys.lastSync)
+        setSignedOut(nil)
+        discardReplaced()
         status = .signedOut
         store.replace(with: normalizer.defaultState())
     }
@@ -331,9 +389,8 @@ public final class SyncEngine {
             // and adopting would silently discard local reading — the same
             // divergence a 409 catches on the way out, caught here on the way in.
             //
-            // The web app resolves this case by timestamp, which is survivable
-            // there because its prompt is a blocking `confirm()`. A sheet can be
-            // dismissed by the app being killed, so the check has to be here.
+            // The web app makes the same three-way check against its sync base
+            // (see `pullData()`); both used to trust the newer timestamp alone.
             if serverUpdatedAt > localUpdatedAt, isDirty, syncBase != serverUpdatedAt {
                 pendingConflict = Conflict(
                     origin: .push,
@@ -377,7 +434,8 @@ public final class SyncEngine {
         record(conflict, useServer: useServer)
 
         if useServer {
-            adopt(state: conflict.serverState, updatedAt: conflict.serverUpdatedAt)
+            adopt(state: conflict.serverState, updatedAt: conflict.serverUpdatedAt,
+                  reason: conflict.origin == .signIn ? "sign-in" : "sync")
             markSynced()
         } else {
             // Force, because the whole point is to overwrite what the server has.
@@ -386,12 +444,15 @@ public final class SyncEngine {
     }
 
     private func record(_ conflict: Conflict, useServer: Bool) {
-        let entry = ConflictEntry(
-            at: ISO8601.string(from: Date()),
+        record(
             origin: conflict.origin.rawValue,
             choice: useServer ? "kept the other device's copy" : "kept this device's copy",
             books: useServer ? conflict.serverBookCount : conflict.localBookCount
         )
+    }
+
+    private func record(origin: String, choice: String, books: Int) {
+        let entry = ConflictEntry(at: ISO8601.string(from: Date()), origin: origin, choice: choice, books: books)
         // Newest first, capped — a log nobody can read is not a log.
         conflictLog = Array(([entry] + conflictLog).prefix(20))
         defaults.set(try? JSONEncoder().encode(conflictLog), forKey: Keys.conflictLog)
@@ -403,14 +464,62 @@ public final class SyncEngine {
         adopt(state: normalizer.normalize(blob), updatedAt: updatedAt)
     }
 
-    private func adopt(state incoming: WireState, updatedAt: String?) {
+    private func adopt(state incoming: WireState, updatedAt: String?, reason: String = "sync") {
         var next = incoming
         // Keep the server's timestamp rather than stamping now: `updatedAt` is
         // the concurrency token, and inventing a newer one here would make this
         // device look ahead of the server it just copied.
         if let updatedAt { next.updatedAt = updatedAt }
+        // Replacing work the account never received: keep it aside first, so
+        // picking the wrong side of a conflict is an undo rather than a loss.
+        if isDirty, !store.state.books.isEmpty, !Self.sameContent(store.state, next) {
+            keepReplaced(store.state, reason: reason)
+            undoOffer = replacedCopy
+        }
         store.adopt(next)
         syncBase = updatedAt
+    }
+
+    private static func sameContent(_ a: WireState, _ b: WireState) -> Bool {
+        var a = a, b = b
+        a.updatedAt = ""; b.updatedAt = ""
+        return a == b
+    }
+
+    // MARK: - The replaced copy
+
+    private func keepReplaced(_ state: WireState, reason: String) {
+        do {
+            try replacedStorage.write(try state.encodedJSON())
+            let copy = ReplacedCopy(at: ISO8601.string(from: Date()), books: state.books.count, reason: reason)
+            replacedCopy = copy
+            defaults.set(try? JSONEncoder().encode(copy), forKey: Keys.replaced)
+        } catch {
+            print("bookshelf: couldn't keep the replaced shelf — \(error)")
+        }
+    }
+
+    /// Put the kept copy back. What it replaces is kept in turn, so an undo can
+    /// itself be undone; the restored shelf is a new local change and syncs up.
+    public func restoreReplaced() async {
+        guard replacedCopy != nil,
+              let data = try? replacedStorage.read(), !data.isEmpty,
+              let value = try? JSONValue.parse(data)
+        else { return }
+        let restored = normalizer.normalize(value)
+        let current = store.state
+        undoOffer = nil
+        if current.books.isEmpty { discardReplaced() } else { keepReplaced(current, reason: "restore") }
+        store.replace(with: restored)
+        record(origin: "restore", choice: "brought back this device's earlier copy", books: restored.books.count)
+        if isSignedIn { _ = try? await push(force: false) }
+    }
+
+    public func discardReplaced() {
+        replacedCopy = nil
+        undoOffer = nil
+        defaults.removeObject(forKey: Keys.replaced)
+        try? replacedStorage.write(Data())
     }
 
     // MARK: - Status and storage
@@ -444,5 +553,7 @@ public final class SyncEngine {
         static let syncBase = "enkelas-sync-base"
         static let lastSync = "enkelas-sync-last"
         static let conflictLog = "enkelas-sync-conflicts"
+        static let signedOut = "enkelas-sync-signed-out"
+        static let replaced = "enkelas-sync-replaced"
     }
 }

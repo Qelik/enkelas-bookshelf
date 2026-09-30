@@ -17,6 +17,8 @@ struct RootView: View {
     @Environment(Router.self) private var router
     @Environment(ThemeStore.self) private var themes
     @State private var editing: BookEditorTarget?
+    @State private var signedOutBanner = SignedOutBannerModel()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         @Bindable var router = router
@@ -69,6 +71,49 @@ struct RootView: View {
             if let message = store.loadError {
                 LoadErrorBanner(message: message)
             }
+        }
+        // Each tab draws the signed-out banner itself (see SignedOutBanner.swift);
+        // the dismissal they share lasts until the app is next opened.
+        .environment(signedOutBanner)
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { signedOutBanner.dismissed = false }
+        }
+        .overlay(alignment: .bottom) {
+            if let offer = sync.undoOffer {
+                UndoReplaceBanner(offer: offer)
+                    .padding(.bottom, 64) // clear of the tab bar
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy, value: sync.undoOffer)
+    }
+}
+
+/// The immediate undo after a sync replaced unsynced work on this device. It
+/// times out; the same restore stays available in Settings afterwards.
+private struct UndoReplaceBanner: View {
+    @Environment(SyncEngine.self) private var sync
+    let offer: SyncEngine.ReplacedCopy
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "lifepreserver")
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Account copy loaded").font(.subheadline.bold())
+                Text("This device's \(offer.books) book\(offer.books == 1 ? " was" : "s were") saved first.")
+                    .font(.caption)
+            }
+            Spacer(minLength: 4)
+            Button("Undo") { Task { await sync.restoreReplaced() } }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        }
+        .padding(12)
+        .background(.regularMaterial, in: .rect(cornerRadius: 14))
+        .padding(.horizontal)
+        .task(id: offer.at) {
+            try? await Task.sleep(for: .seconds(12))
+            if sync.undoOffer == offer { sync.undoOffer = nil }
         }
     }
 }

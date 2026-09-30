@@ -107,6 +107,9 @@ struct AuthView: View {
             .themedPage()
             .themedRows()
             .navigationTitle(mode.rawValue)
+            // Coming back after a lapsed session: it's the same person, so don't
+            // make them retype an address the app already knows.
+            .onAppear { if email.isEmpty, let prev = sync.signedOutAccount { email = prev.email } }
             .toolbarBackground(background, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .navigationBarTitleDisplayMode(.inline)

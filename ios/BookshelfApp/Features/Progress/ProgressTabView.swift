@@ -56,6 +56,7 @@ struct ProgressTabView: View {
             }
             .themedPage()
             .themedRows()
+            .signedOutBanner()
             .navigationTitle("Progress")
             .toolbarBackground(background, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)

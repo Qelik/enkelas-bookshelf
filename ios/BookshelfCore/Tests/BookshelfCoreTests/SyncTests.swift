@@ -33,8 +33,13 @@ struct SyncTests {
             ), forKey: "enkelas-sync-account")
         }
 
-        let client = SyncClient(baseURL: URL(string: "https://sync.test")!, session: StubServer.session())
-        let engine = SyncEngine(store: store, client: client, tokens: tokens, defaults: defaults)
+        let client = SyncClient(
+            baseURL: URL(string: "https://sync.test")!,
+            session: StubServer.session(),
+            tokenProvider: tokens.read,
+            onTokenRenewed: { tokens.renew(from: $0, to: $1) }
+        )
+        let engine = SyncEngine(store: store, client: client, tokens: tokens, defaults: defaults, replacedStorage: .inMemory())
         return (engine, store, defaults, tokens)
     }
 
@@ -248,6 +253,184 @@ struct SyncTests {
         }
         // The Worker's message tells the user what to actually do; ours wouldn't.
         #expect(message.contains("too large"))
+    }
+
+    // MARK: - Session expiry
+
+    static let login = #"{"token":"t2","user":{"id":"u1","email":"a@test.local","fullName":"Ada Lovelace"}}"#
+
+    /// Signed in, synced at `base`, then a change the server never saw, then the
+    /// session dies on the push that would have sent it.
+    static func expiredWithOfflineWork(base: String = "2026-01-01T00:00:00.000Z") async -> (SyncEngine, BookshelfStore, UserDefaults, TokenStore) {
+        let (engine, store, defaults, tokens) = makeEngine(localBooks: [Fixture.book(id: "synced", title: "Synced")])
+        defaults.set(base, forKey: "enkelas-sync-base")
+        store.commit { $0.books.append(Fixture.book(id: "offline", title: "Added While Signed Out")) }
+        StubServer.routes["PUT /api/data"] = .init(401, #"{"error":"Not signed in."}"#)
+        try? await engine.push(force: false)
+        return (engine, store, defaults, tokens)
+    }
+
+    @Test("an expired session keeps the sync base and remembers who it was")
+    func expiryKeepsBase() async throws {
+        let (engine, _, defaults, tokens) = await Self.expiredWithOfflineWork()
+
+        #expect(engine.status == .needsLogin)
+        #expect(engine.signedOutAccount?.id == "u1")
+        // Clearing this is what turned every expiry into "pick a shelf to lose".
+        #expect(defaults.string(forKey: "enkelas-sync-base") == "2026-01-01T00:00:00.000Z")
+
+        // And the banner survives a relaunch — a status held only in memory is
+        // how the web app came to show "saved in this browser" after a reload.
+        let relaunched = SyncEngine(store: BookshelfStore(storage: .inMemory()), client: SyncClient(), tokens: tokens,
+                                    defaults: defaults, replacedStorage: .inMemory())
+        #expect(relaunched.status == .needsLogin)
+        #expect(relaunched.signedOutAccount?.email == "a@test.local")
+    }
+
+    @Test("the same account signing back in uploads offline work without asking")
+    func resumeMergesQuietly() async throws {
+        let (engine, store, _, _) = await Self.expiredWithOfflineWork()
+        StubServer.routes["POST /api/login"] = .init(200, Self.login)
+        // The account hasn't moved since this device last synced.
+        StubServer.routes["GET /api/data"] = .init(200, Self.shelfJSON(books: [("synced", "Synced")], updatedAt: "2026-01-01T00:00:00.000Z"))
+        StubServer.routes["PUT /api/data"] = .init(200, #"{"ok":true,"updatedAt":"2026-06-01T00:00:00.000Z"}"#)
+
+        try await engine.signIn(email: "a@test.local", password: "correct-horse-1")
+
+        #expect(engine.pendingConflict == nil)
+        #expect(engine.signedOutAccount == nil)
+        let put = try #require(StubServer.requests("/api/data").last { $0.method == "PUT" })
+        // An ordinary optimistic write, not a force: had another device moved the
+        // account in the meantime, the server would still refuse it.
+        #expect(put.body?["baseUpdatedAt"].stringValue == "2026-01-01T00:00:00.000Z")
+        #expect(put.body?["force"].isNull == true)
+        #expect(put.body?["blob"]["books"].arrayValue?.count == 2)
+        #expect(store.state.books.map(\.id) == ["synced", "offline"])
+    }
+
+    @Test("the same account signing back in still asks when both sides moved")
+    func resumeStillAsksOnRealDivergence() async throws {
+        let (engine, store, _, _) = await Self.expiredWithOfflineWork()
+        StubServer.routes["POST /api/login"] = .init(200, Self.login)
+        StubServer.routes["GET /api/data"] = .init(200, Self.shelfJSON(books: [("other", "From The iPad")], updatedAt: "2026-02-01T00:00:00.000Z"))
+        StubServer.routes["PUT /api/data"] = .init(409, Self.shelfJSON(books: [("other", "From The iPad")], updatedAt: "2026-02-01T00:00:00.000Z"))
+
+        try await engine.signIn(email: "a@test.local", password: "correct-horse-1")
+
+        #expect(engine.pendingConflict != nil)
+        #expect(store.state.books.count == 2)
+    }
+
+    @Test("a different account signing in doesn't inherit the old sync base")
+    func differentAccountStartsFresh() async throws {
+        let (engine, _, defaults, _) = await Self.expiredWithOfflineWork()
+        StubServer.routes["POST /api/login"] = .init(200, #"{"token":"t3","user":{"id":"u9","email":"z@test.local","fullName":"Zed Other"}}"#)
+        StubServer.routes["GET /api/data"] = .init(200, Self.shelfJSON(books: [("z", "Zed's Book")], updatedAt: "2026-01-01T00:00:00.000Z"))
+
+        try await engine.signIn(email: "z@test.local", password: "correct-horse-1")
+
+        // Same timestamp as the old base, different person: this is the sign-in
+        // question, not a quiet merge into someone else's account.
+        #expect(engine.pendingConflict?.origin == .signIn)
+        #expect(defaults.string(forKey: "enkelas-sync-base") == nil)
+    }
+
+    @Test("a token already past its expiry signs out at launch, keeping the shelf")
+    func expiredTokenAtLaunch() async throws {
+        let payload = Data(#"{"uid":"u1","exp":1000}"#.utf8).base64EncodedString()
+            .replacingOccurrences(of: "=", with: "")
+        let (engine, _, _, _) = Self.makeEngine(localBooks: [Fixture.book(id: "b1")])
+        _ = engine
+        let tokens = TokenStore.inMemory()
+        tokens.write(payload + ".sig")
+        let defaults = UserDefaults(suiteName: "sync-tests-\(UUID().uuidString)")!
+        defaults.set(try? JSONEncoder().encode(AuthUser(id: "u1", email: "a@test.local", fullName: "Ada")), forKey: "enkelas-sync-account")
+        let store = BookshelfStore(storage: .inMemory())
+        store.commit { $0.books = [Fixture.book(id: "b1")] }
+
+        let launched = SyncEngine(store: store, client: SyncClient(), tokens: tokens, defaults: defaults, replacedStorage: .inMemory())
+
+        #expect(launched.status == .needsLogin)
+        #expect(launched.signedOutAccount?.id == "u1")
+        #expect(store.state.books.count == 1)
+    }
+
+    @Test("reading a token's expiry", arguments: [
+        (#"{"exp":1000}"#, true),
+        (#"{"exp":99999999999}"#, false),
+        (#"{"uid":"no exp"}"#, false),
+    ])
+    func tokenExpiry(payload: String, expired: Bool) {
+        let token = Data(payload.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "") + ".sig"
+        #expect(SessionToken.isExpired(token) == expired)
+        #expect(SessionToken.isExpired("garbage") == false)
+    }
+
+    @Test("a renewed token from the server replaces the stored one")
+    func slidingSession() async throws {
+        let (engine, _, _, tokens) = Self.makeEngine()
+        StubServer.routes["GET /api/data"] = .init(200, #"{"blob":null,"updatedAt":null}"#, headers: ["X-Session-Token": "renewed"])
+
+        await engine.pull()
+
+        #expect(tokens.read() == "renewed")
+        #expect(engine.isSignedIn)
+    }
+
+    // MARK: - Undo for a replaced shelf
+
+    @Test("taking the account's copy keeps this device's aside, and undo brings it back")
+    func replacedCopyUndo() async throws {
+        let (engine, store, _, _) = Self.makeEngine(localBooks: [Fixture.book(id: "local", title: "Local Book")])
+        StubServer.routes["PUT /api/data"] = .init(409, Self.shelfJSON(books: [("remote", "Remote Book")], updatedAt: "2026-03-01T00:00:00.000Z"))
+        try await engine.push(force: false)
+
+        await engine.resolve(useServer: true)
+
+        #expect(store.state.books.map(\.title) == ["Remote Book"])
+        #expect(engine.replacedCopy?.books == 1)
+        #expect(engine.undoOffer != nil)
+
+        StubServer.routes["PUT /api/data"] = .init(200, #"{"ok":true,"updatedAt":"2026-04-01T00:00:00.000Z"}"#)
+        await engine.restoreReplaced()
+
+        #expect(store.state.books.map(\.title) == ["Local Book"])
+        // The restore is a local change like any other, and goes up without force.
+        let put = try #require(StubServer.requests("/api/data").last { $0.method == "PUT" })
+        #expect(put.body?["baseUpdatedAt"].stringValue == "2026-03-01T00:00:00.000Z")
+        #expect(put.body?["blob"]["books"].arrayValue?.first?["title"].stringValue == "Local Book")
+        // …and what it replaced is kept in turn, so the undo can be undone.
+        #expect(engine.replacedCopy?.reason == "restore")
+    }
+
+    @Test("adopting when nothing was unsynced keeps no copy")
+    func noCopyWhenClean() async throws {
+        let (engine, store, defaults, _) = Self.makeEngine(localBooks: [Fixture.book(id: "b1")])
+        Self.setUpdatedAt(store, "2026-01-01T00:00:00.000Z")
+        defaults.set("2026-01-01T00:00:00.000Z", forKey: "enkelas-sync-base")
+        StubServer.routes["GET /api/data"] = .init(200, Self.shelfJSON(books: [("s", "Newer")], updatedAt: "2026-02-01T00:00:00.000Z"))
+
+        await engine.pull()
+
+        #expect(store.state.books.map(\.title) == ["Newer"])
+        #expect(engine.replacedCopy == nil)
+    }
+
+    @Test("signing out takes the kept copy and the lapsed-session marker with it")
+    func signOutClearsKeptCopies() async throws {
+        let (engine, _, defaults, _) = Self.makeEngine(localBooks: [Fixture.book(id: "local", title: "Local Book")])
+        StubServer.routes["PUT /api/data"] = .init(409, Self.shelfJSON(books: [("remote", "Remote Book")], updatedAt: "2026-03-01T00:00:00.000Z"))
+        try await engine.push(force: false)
+        await engine.resolve(useServer: true)
+        StubServer.routes["PUT /api/data"] = .init(200, #"{"ok":true,"updatedAt":"2026-04-01T00:00:00.000Z"}"#)
+
+        await engine.signOut()
+
+        #expect(engine.replacedCopy == nil)
+        #expect(engine.signedOutAccount == nil)
+        #expect(defaults.data(forKey: "enkelas-sync-replaced") == nil)
     }
 
     // MARK: - Sign-in reconciliation

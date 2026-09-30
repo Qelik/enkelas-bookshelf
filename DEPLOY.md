@@ -64,7 +64,8 @@ The worker lives in `sync-worker/` (`src/worker.js`, `wrangler.toml`). It is
 
 ### AUTH_SECRET (required)
 
-- Signs the 30-day HMAC login tokens. It is a **Cloudflare secret**, never in git.
+- Signs the 30-day HMAC login tokens (renewed automatically once past half their life, see
+  `renewedToken()` in the worker). It is a **Cloudflare secret**, never in git.
 - Set / rotate it:
   `cd sync-worker && openssl rand -hex 32 | npx wrangler secret put AUTH_SECRET`
 - **Must be at least 32 characters.** The worker refuses every request with a

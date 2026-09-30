@@ -114,6 +114,32 @@ printf '%s' "$HDRS" | grep -q 'x-content-type-options: nosniff' && pass "respons
 printf '%s' "$HDRS" | grep -q 'cache-control: no-store' && pass "responses set Cache-Control: no-store" || fail "responses set Cache-Control: no-store"
 
 say ""
+say "Sliding sessions"
+# mint_token <uid> <age-in-days> — signs a token the way makeToken does, with the
+# secret this script handed wrangler, so the renewal threshold can be tested
+# without waiting fifteen days.
+mint_token() { python3 - "$1" "$2" <<'PY'
+import sys, json, time, hmac, hashlib, base64, os
+b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+iat = int((time.time() - float(sys.argv[2]) * 86400) * 1000)
+body = b64(json.dumps({"uid": sys.argv[1], "iat": iat, "exp": iat // 1000 + 30 * 86400, "aud": "api", "jti": b64(os.urandom(9))}).encode())
+sig = hmac.new(b"test-secret-for-endpoint-tests-at-least-32-chars", body.encode(), hashlib.sha256).digest()
+print(body + "." + b64(sig))
+PY
+}
+UID1=$(python3 -c "import sys,json,base64;p=sys.argv[1].split('.')[0];print(json.loads(base64.urlsafe_b64decode(p+'='*(-len(p)%4)))['uid'])" "$T1")
+R=$(curl -s -D - -o /dev/null "$BASE/api/data" -H "authorization: Bearer $T1" | tr 'A-Z' 'a-z')
+printf '%s' "$R" | grep -q 'x-session-token:' && fail "a fresh token is not renewed" || pass "a fresh token is not renewed"
+OLD=$(mint_token "$UID1" 20)
+R=$(curl -s -D - -o /dev/null "$BASE/api/data" -H "authorization: Bearer $OLD")
+NEWT=$(printf '%s' "$R" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-session-token"{print $2}')
+[ -n "$NEWT" ] && pass "a token past half its life comes back renewed" || fail "a token past half its life comes back renewed"
+check "…and the renewed token works" "200" "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/data" -H "authorization: Bearer $NEWT")"
+printf '%s' "$R" | tr 'A-Z' 'a-z' | grep -q 'access-control-expose-headers: x-session-token' && pass "…and the browser is allowed to read it" || fail "…and the browser is allowed to read it"
+R=$(curl -s -D - -o /dev/null "$BASE/api/data" -H "authorization: Bearer $(mint_token "$UID1" 31)" | tr 'A-Z' 'a-z')
+printf '%s' "$R" | grep -q 'x-session-token:' && fail "an expired token is never renewed" || pass "an expired token is never renewed"
+
+say ""
 say "Password policy (new passwords only — old accounts are never re-checked)"
 # check_reg <name> <password> — every case must be refused with a 400.
 reg_code() { curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/register" -H 'content-type: application/json' \

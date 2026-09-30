@@ -44,10 +44,12 @@ struct BookshelfApp: App {
         _themes = State(initialValue: themes)
         _store = State(initialValue: store)
         _sync = State(initialValue: sync)
+        let tokens = TokenStore()
         _community = State(initialValue: CommunityEngine(
             client: SyncClient(
                 baseURL: SyncClient.configuredBaseURL(),
-                tokenProvider: TokenStore().read
+                tokenProvider: tokens.read,
+                onTokenRenewed: { tokens.renew(from: $0, to: $1) }
             ),
             sync: sync
         ))

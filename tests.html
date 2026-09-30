@@ -1133,6 +1133,22 @@
         // being called Bo shouldn't ban every password containing "bo".
         eq(T.passwordProblem("bo-rowing-elephants", "x@y.com", "Bo Li"), null, "short name parts ignored");
       });
+      // --- session expiry ------------------------------------------------------
+      test("sameAccount matches on id, falling back to email", function () {
+        eq(T.sameAccount({ id: "u1", email: "a@x.io" }, { id: "u1", email: "changed@x.io" }), true, "same id");
+        eq(T.sameAccount({ id: "u1", email: "a@x.io" }, { id: "u2", email: "a@x.io" }), false, "different id wins over same email");
+        eq(T.sameAccount({ email: "A@x.io" }, { id: "u1", email: "a@x.io" }), true, "old session without id: email, case-insensitive");
+        eq(T.sameAccount(null, { id: "u1", email: "a@x.io" }), false, "nobody signed out");
+      });
+
+      test("tokenExpired reads exp from the payload", function () {
+        var tok = function (exp) { return btoa(JSON.stringify({ uid: "u", exp: exp })).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") + ".sig"; };
+        var now = Math.floor(Date.now() / 1000);
+        eq(T.tokenExpired(tok(now - 60)), true, "a minute past exp");
+        eq(T.tokenExpired(tok(now + 86400)), false, "a day left");
+        eq(T.tokenExpired("garbage"), false, "unreadable is the server's call");
+      });
+
       test("passwordStrength scores from unusable to strong", function () {
         eq(T.passwordStrength("").score, 0, "empty scores 0");
         eq(T.passwordStrength("short").score, 1, "policy failure scores 1");

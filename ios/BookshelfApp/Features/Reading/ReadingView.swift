@@ -37,6 +37,7 @@ struct ReadingView: View {
         if sizeClass == .regular {
             NavigationSplitView {
                 bookList(selection: $selected)
+                    .signedOutBanner()
                     .navigationTitle(sync.displayTitle)
                     .toolbarBackground(background, for: .navigationBar)
                     .toolbarBackground(.visible, for: .navigationBar)
@@ -74,6 +75,7 @@ struct ReadingView: View {
     private var stack: some View {
         NavigationStack(path: $path) {
             bookList(selection: nil)
+            .signedOutBanner()
             // "Çelik's Bookshelf" for whoever is signed in, the app's own name
             // otherwise — the same rule as renderTitle() in the web app. The
             // home-screen icon can't change; iOS gives an app no way to rename

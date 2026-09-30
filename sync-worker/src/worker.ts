@@ -39,6 +39,8 @@ function corsHeaders(request: Request, env: Env) {
     // web client only, while curl keeps working. Easy to lose an afternoon to.
     "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    // Without this the browser hides the renewed session token from the client.
+    "Access-Control-Expose-Headers": "X-Session-Token",
     "Access-Control-Max-Age": "86400",
     "Vary": "Origin",
     ...SECURITY_HEADERS,
@@ -262,6 +264,30 @@ async function revokeSessions(env: Env, uid: string) {
   const boundaryMs = Date.now();
   await env.BOOKSHELF.put("rev:" + uid, String(boundaryMs), { expirationTtl: TOKEN_DAYS * 86400 + 3600 });
   return boundaryMs;
+}
+/**
+ * Sliding sessions. A token past half its life gets a fresh one attached to any
+ * successful response (X-Session-Token), so a device that opens the app at least
+ * every TOKEN_DAYS/2 days is never signed out behind its owner's back — which is
+ * what used to happen at day 30, silently, mid-use.
+ *
+ * The age check decodes the payload WITHOUT verifying it, so a young token (the
+ * common case) costs nothing extra. Only an old one pays for the full verify and
+ * its revocation read, and a revoked or forged token is never renewed. A token
+ * with no `iat` predates it and counts as old.
+ */
+const RENEW_AFTER_MS = TOKEN_DAYS * 86400 * 1000 / 2;
+async function renewedToken(request: Request, env: Env, res: Response) {
+  if (res.status >= 400) return null;
+  const h = request.headers.get("Authorization") || "";
+  const token = h.indexOf("Bearer ") === 0 ? h.slice(7) : "";
+  if (!token) return null;
+  let iat = 0;
+  try { iat = Number(JSON.parse(dec.decode(b64urlToBytes(token.split(".")[0]))).iat) || 0; } catch (e) { return null; }
+  if (Date.now() - iat < RENEW_AFTER_MS) return null;
+  const payload = await verifyToken(token, env);
+  if (!payload) return null;
+  return makeToken(payload.uid, env.AUTH_SECRET);
 }
 async function requireAuth(request: Request, env: Env) {
   const h = request.headers.get("Authorization") || "";
@@ -1245,6 +1271,8 @@ export default {
     if (res.status === 101 || (res as any).webSocket) return res;
     const out = new Response(res.body, res);
     for (const k in cors) out.headers.set(k, cors[k]);
+    const renewed = await renewedToken(request, env, res).catch(() => null);
+    if (renewed) out.headers.set("X-Session-Token", renewed);
     return out;
   },
 };

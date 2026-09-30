@@ -144,6 +144,7 @@ struct ShelfView: View {
             // carrying it across the switch would silently filter the list you
             // just opened by whatever you last searched for.
             .onChange(of: section) { _, _ in query = "" }
+            .signedOutBanner()
             .navigationTitle("Shelf")
             .toolbarBackground(background, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)

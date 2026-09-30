@@ -12,7 +12,10 @@ KV free plan (no credit card).
 - `DELETE /api/account` (Bearer token) `{ password }` → `{ ok, deleted: { clubs, recs } }`
 
 Passwords are salted + PBKDF2-hashed (never stored in plaintext); sessions are HMAC-signed
-tokens (30-day expiry) signed with the `AUTH_SECRET` secret.
+tokens (30-day expiry) signed with the `AUTH_SECRET` secret. Sessions slide: any successful
+authenticated response to a token more than 15 days old carries a fresh one in the
+`X-Session-Token` header (exposed to the browser via CORS), so a device used at least every
+couple of weeks is never signed out. A revoked token (password change) is never renewed.
 
 ### Moderation (needs the D1 tables — see *Schema migrations*)
 - `POST /api/recs/<id>/report` `{ reason, detail? }` → `{ ok, hidden }`
