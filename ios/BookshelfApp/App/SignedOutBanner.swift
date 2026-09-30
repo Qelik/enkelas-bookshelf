@@ -52,7 +52,9 @@ private struct SignedOutBanner: View {
                 .foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 2) {
                 Text("You're signed out").font(.subheadline.bold())
-                Text("New changes are saved on this device only. Sign in as \(email) to sync them.")
+                Text(email.isEmpty
+                     ? "New changes are saved on this device only. Sign in to sync them."
+                     : "New changes are saved on this device only. Sign in as \(email) to sync them.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

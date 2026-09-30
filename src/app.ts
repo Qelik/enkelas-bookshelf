@@ -60,7 +60,7 @@ const SIGNEDOUT_KEY = "enkelas-bookshelf-signedout";
 // changes the account didn't — the undo for picking the wrong side.
 const REPLACED_KEY = "enkelas-bookshelf-replaced";
 const SCHEMA_VERSION = 1;
-const APP_VERSION = "2026.09.30"; // bump alongside the sw.js CACHE version on each release
+const APP_VERSION = "2026.09.30b"; // bump alongside the sw.js CACHE version on each release
 const DAY = 86400000;
 // URL of the Cloudflare sync worker. Empty = no accounts/sync (app stays fully local).
 // Set after deploy; a per-device override can be set via localStorage "enkelas-sync-api".
@@ -555,6 +555,14 @@ function tokenExpired(token: string) {
     return !!exp && exp * 1000 < Date.now();
   } catch (e: any) { return false; } // unreadable: let the server decide
 }
+// A session that lapsed before the signed-out marker existed left nothing behind:
+// the old expiry path cleared the login and the sync base without recording who
+// it was. The last-sync stamp survives that, so a device that has synced before
+// and still holds books, with no login and no marker, is one of those. It gets
+// the banner too, just without an email to prefill.
+function looksLikeLapsedSession(signedIn: boolean, hasMarker: boolean, lastSync: string | null, books: number) {
+  return !signedIn && !hasMarker && !!lastSync && books > 0;
+}
 type ReplacedCopy = { at: string; reason: string; books: number; state: AppState };
 function loadReplaced(): ReplacedCopy | null { try { return JSON.parse(localStorage.getItem(REPLACED_KEY) || "null") || null; } catch (e: any) { return null; } }
 function saveReplaced(r: ReplacedCopy | null) {
@@ -840,6 +848,9 @@ async function logout() {
   saveSyncBase(null);
   saveSignedOut(null);
   saveReplaced(null); // a copy of this person's shelf — it goes with them
+  // A deliberate sign-out isn't a lapsed session; without this, looksLikeLapsedSession
+  // would call it one the moment books were added here again.
+  try { localStorage.removeItem(LASTSYNC_KEY); } catch (e: any) { /* ignore */ }
   try { localStorage.removeItem(STORAGE_KEY); } catch (e: any) { /* ignore */ }
   state = loadState(); // fresh, empty shelf
   invalidateDerived();
@@ -1099,8 +1110,32 @@ function renderSignedOutBanner() {
 // ---------------------------------------------------------------------------
 // Offline + persistent storage
 // ---------------------------------------------------------------------------
+// Someone is in the middle of something a reload would lose: an open modal, the
+// eReader, or a focused field (the book page's journal and quote boxes included).
+function appIsBusy() {
+  if (document.querySelector(".modal-backdrop:not([hidden])")) return true;
+  const reader = document.getElementById("reader-overlay");
+  if (reader && !reader.hidden) return true;
+  const a = document.activeElement;
+  return !!a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
+}
 async function setupOfflineAndPersistence() {
   if ("serviceWorker" in navigator && location.protocol.indexOf("http") === 0) {
+    // A release reaches an open app in two steps. This load's HTML is fresh (the
+    // worker fetches pages network-first), but its scripts came from the previous
+    // version's cache, and the new worker only takes over a moment later
+    // (skipWaiting + claim). Without a reload the release runs on the SECOND
+    // open, and anything the first open does, it does with the old code. So
+    // reload once when the new worker takes over. If something is mid-edit,
+    // offer the reload instead of yanking the page away.
+    const hadController = !!navigator.serviceWorker.controller; // false on first install: nothing to replace
+    let reloading = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!hadController || reloading) return;
+      if (appIsBusy()) { toastAction("✨", "Update ready", "Reload to finish updating the app.", "Reload", () => location.reload()); return; }
+      reloading = true;
+      location.reload();
+    });
     try { await navigator.serviceWorker.register("sw.js"); } catch (e: any) { /* ignore */ }
   }
   if (navigator.storage && navigator.storage.persist) {
@@ -3435,9 +3470,12 @@ function renderSettings() {
   } else if (syncEnabled()) {
     const prev = loadSignedOut();
     acct.textContent = prev
-      ? "Your session for " + prev.email + " expired. Changes since then are saved only on this device — sign in to sync them."
+      ? (prev.email ? "Your session for " + prev.email + " expired." : "Your session expired.") + " Changes since then are saved only on this device — sign in to sync them."
       : "Not signed in — your books are saved only on this device.";
-    actions.innerHTML = '<button class="primary" data-settings-action="signin">👤 Sign in to sync</button>';
+    actions.innerHTML = '<button class="primary" data-settings-action="signin">👤 Sign in to sync</button>'
+      // The way out of the reminder for someone who means to stay local — "Not now"
+      // only lasts until the app is next opened.
+      + (prev ? '<button class="ghost" data-settings-action="stay-local">Keep using this device without an account</button>' : "");
   } else {
     acct.textContent = "Your books are saved locally on this device.";
     actions.innerHTML = "";
@@ -6449,6 +6487,12 @@ function init() {
     else if (act === "signout") logout();
     else if (act === "syncnow") { toast("🔄", "Syncing…", ""); pullData(); }
     else if (act === "restore-replaced") restoreReplaced();
+    else if (act === "stay-local") {
+      saveSignedOut(null);
+      try { localStorage.removeItem(LASTSYNC_KEY); } catch (e: any) { /* ignore */ }
+      renderAccount(); renderStorageStatus(); renderSettings();
+      toast("💾", "Staying on this device", "No more sign-in reminders. You can still sign in from Settings.");
+    }
     else if (act === "discard-replaced") { if (confirm("Discard the saved copy of this device's old bookshelf? This can't be undone.")) { saveReplaced(null); renderSettings(); } }
   });
   document.getElementById("signedout-banner")?.addEventListener("click", (e) => {
@@ -6573,6 +6617,7 @@ function init() {
   // An expired token is known locally — no need to wait for a 401 that, offline,
   // never comes while the shelf keeps collecting changes that won't sync.
   if (syncEnabled() && auth && tokenExpired(auth.token)) handleAuthExpired();
+  if (syncEnabled() && looksLikeLapsedSession(!!auth, !!loadSignedOut(), loadLastSync(), state.books.length)) saveSignedOut({ email: "", fullName: "" });
   renderAccount();
   if (syncEnabled() && auth) pullData();
   setupAutoSync();
@@ -6641,7 +6686,7 @@ export const BookshelfAPI = {
 window.BookshelfAPI = BookshelfAPI; // kept on window for console + backwards-compat
 
 // Pure(ish) helpers exposed for the no-build test harness (tests.html).
-window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, shelfVerdict, seriesMatches, parseSeriesString, derived, Spines, loadShelfie, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, holdMovedTooFar, sameAccount, tokenExpired };
+window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, shelfVerdict, seriesMatches, parseSeriesString, derived, Spines, loadShelfie, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, holdMovedTooFar, sameAccount, tokenExpired, looksLikeLapsedSession };
 
 document.addEventListener("DOMContentLoaded", init);
 // The reader used to wire up here too; it now loads on first use (see loadReader).

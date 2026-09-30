@@ -167,6 +167,16 @@ public final class SyncEngine {
         if let token = tokens.read(), account != nil, SessionToken.isExpired(token) {
             handleAuthExpired()
         }
+        // A session that lapsed before `signedOutAccount` existed left nothing
+        // behind: the old expiry cleared the account and the sync base without
+        // recording who it was. The last-sync stamp survives that, so a device
+        // that has synced before and still holds books, with no account and no
+        // marker, is one of those. It gets the banner too, without an email.
+        // Mirrors looksLikeLapsedSession() in the web app.
+        if account == nil, signedOutAccount == nil, lastSyncedAt != nil, !store.state.books.isEmpty {
+            setSignedOut(AuthUser(id: "", email: "", fullName: ""))
+            status = .needsLogin
+        }
     }
 
     // MARK: - Sign in / out
@@ -249,6 +259,10 @@ public final class SyncEngine {
         setSignedOut(nil)
         // A copy of this person's shelf; it leaves with them.
         discardReplaced()
+        // A deliberate sign-out isn't a lapsed session; without this, the next
+        // launch with books on the shelf would take it for one.
+        defaults.removeObject(forKey: Keys.lastSync)
+        lastSyncedAt = nil
         status = .signedOut
         if clearLocalShelf {
             store.replace(with: normalizer.defaultState())
@@ -277,6 +291,15 @@ public final class SyncEngine {
         account = nil
         defaults.removeObject(forKey: Keys.account)
         status = .needsLogin
+    }
+
+    /// Stop reminding: this device stays local. "Not now" on the banner only
+    /// lasts until the app is next opened; this is the permanent answer.
+    public func stayLocal() {
+        setSignedOut(nil)
+        defaults.removeObject(forKey: Keys.lastSync)
+        lastSyncedAt = nil
+        status = .signedOut
     }
 
     private func setSignedOut(_ user: AuthUser?) {

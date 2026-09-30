@@ -335,6 +335,49 @@ struct SyncTests {
         #expect(defaults.string(forKey: "enkelas-sync-base") == nil)
     }
 
+    @Test("a session that lapsed before the marker existed is still recognised")
+    func legacyLapsedSession() async throws {
+        // What the old expiry left behind: books and a last-sync stamp, but no
+        // account, no token and no marker.
+        let defaults = UserDefaults(suiteName: "sync-tests-\(UUID().uuidString)")!
+        defaults.set(Date(timeIntervalSinceNow: -86_400), forKey: "enkelas-sync-last")
+        let store = BookshelfStore(storage: .inMemory())
+        store.commit { $0.books = [Fixture.book(id: "b1")] }
+
+        let engine = SyncEngine(store: store, client: SyncClient(), tokens: .inMemory(), defaults: defaults, replacedStorage: .inMemory())
+
+        #expect(engine.status == .needsLogin)
+        #expect(engine.signedOutAccount?.email == "")
+
+        // …and "keep using this device" is the permanent way out.
+        engine.stayLocal()
+        #expect(engine.signedOutAccount == nil)
+        #expect(engine.status == .signedOut)
+        let relaunched = SyncEngine(store: store, client: SyncClient(), tokens: .inMemory(), defaults: defaults, replacedStorage: .inMemory())
+        #expect(relaunched.signedOutAccount == nil)
+    }
+
+    @Test("a shelf that has never synced is local by choice, not signed out")
+    func neverSyncedIsNotNagged() async throws {
+        let (engine, _, _, _) = Self.makeEngine(localBooks: [Fixture.book(id: "b1")], signedIn: false)
+        #expect(engine.status == .signedOut)
+        #expect(engine.signedOutAccount == nil)
+    }
+
+    @Test("a deliberate sign-out is never mistaken for a lapsed session")
+    func signOutIsNotALapse() async throws {
+        let (engine, store, defaults, tokens) = Self.makeEngine(localBooks: [Fixture.book(id: "b1")])
+        defaults.set(Date(), forKey: "enkelas-sync-last")
+        StubServer.routes["PUT /api/data"] = .init(200, #"{"ok":true,"updatedAt":"2026-04-01T00:00:00.000Z"}"#)
+
+        await engine.signOut()
+        store.commit { $0.books = [Fixture.book(id: "local-again")] }
+        let relaunched = SyncEngine(store: store, client: SyncClient(), tokens: tokens, defaults: defaults, replacedStorage: .inMemory())
+
+        #expect(relaunched.signedOutAccount == nil)
+        #expect(relaunched.status == .signedOut)
+    }
+
     @Test("a token already past its expiry signs out at launch, keeping the shelf")
     func expiredTokenAtLaunch() async throws {
         let payload = Data(#"{"uid":"u1","exp":1000}"#.utf8).base64EncodedString()

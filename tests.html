@@ -1141,6 +1141,15 @@
         eq(T.sameAccount(null, { id: "u1", email: "a@x.io" }), false, "nobody signed out");
       });
 
+      test("a lapsed session is recognised from what the old expiry left behind", function () {
+        var synced = "2026-09-01T10:00:00.000Z";
+        eq(T.looksLikeLapsedSession(false, false, synced, 3), true, "synced before, books here, no login, no marker");
+        eq(T.looksLikeLapsedSession(true, false, synced, 3), false, "signed in");
+        eq(T.looksLikeLapsedSession(false, true, synced, 3), false, "already marked — the real marker wins");
+        eq(T.looksLikeLapsedSession(false, false, null, 3), false, "never synced: a local-only shelf, not nagged");
+        eq(T.looksLikeLapsedSession(false, false, synced, 0), false, "nothing on the device to lose");
+      });
+
       test("tokenExpired reads exp from the payload", function () {
         var tok = function (exp) { return btoa(JSON.stringify({ uid: "u", exp: exp })).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") + ".sig"; };
         var now = Math.floor(Date.now() / 1000);

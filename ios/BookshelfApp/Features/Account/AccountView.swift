@@ -42,10 +42,16 @@ struct AccountSection: View {
             } else {
                 Button("Sign in to sync", systemImage: "person.crop.circle") { showingAuth = true }
                 if let prev = sync.signedOutAccount {
-                    Label("Your session for \(prev.email) expired. Changes since then are saved only on this device — sign in to sync them.",
+                    Label((prev.email.isEmpty ? "Your session expired." : "Your session for \(prev.email) expired.")
+                          + " Changes since then are saved only on this device — sign in to sync them.",
                           systemImage: "exclamationmark.circle")
                         .font(.footnote)
                         .foregroundStyle(.orange)
+                    // The permanent answer for someone who means to stay local;
+                    // the banner's "Not now" only lasts until the next launch.
+                    Button("Keep using this device without an account", systemImage: "iphone") {
+                        sync.stayLocal()
+                    }
                 }
             }
             if let copy = sync.replacedCopy {
