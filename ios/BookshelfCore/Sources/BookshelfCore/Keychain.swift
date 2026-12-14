@@ -6,7 +6,7 @@ import Security
 /// The web app keeps its token in `localStorage`. The iOS equivalent would be
 /// `UserDefaults`, which is a plist inside the app container — included in
 /// device backups, readable from a restored backup, and trivially dumped from a
-/// jailbroken device. A 30-day bearer token that reads and writes someone's
+/// jailbroken device. A year-long bearer token that reads and writes someone's
 /// whole library belongs in the Keychain instead.
 public struct TokenStore: Sendable {
     public var read: @Sendable () -> String?
@@ -85,9 +85,16 @@ private struct Keychain: Sendable {
     }
 
     func write(_ token: String) {
-        delete()
+        // Replace in place. Deleting and re-adding left a moment with no token at
+        // all, and the other SyncClient (community and sync each have one, on
+        // their own actors) could read in that moment, send a request without a
+        // token and sign the phone out on the 401. Renewal comes round daily, so
+        // that moment did too.
+        let data = Data(token.utf8)
+        let status = SecItemUpdate(baseQuery as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        guard status == errSecItemNotFound else { return }
         var query = baseQuery
-        query[kSecValueData as String] = Data(token.utf8)
+        query[kSecValueData as String] = data
         // AfterFirstUnlock, not WhenUnlocked: a background refresh has to be able
         // to sync while the phone is in a pocket. ThisDeviceOnly so the token is
         // left out of encrypted backups — restoring someone's backup onto a new

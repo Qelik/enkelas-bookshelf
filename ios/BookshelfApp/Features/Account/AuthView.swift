@@ -12,6 +12,12 @@ struct AuthView: View {
     @Environment(SyncEngine.self) private var sync
     @Environment(\.themeBackground) private var background
     @Environment(\.dismiss) private var dismiss
+    /// Absent outside the tab shell (previews); present everywhere in the app.
+    @Environment(SignedOutBannerModel.self) private var signedOutBanner: SignedOutBannerModel?
+
+    /// Why the app opened this on its own, shown above the form. Nil when the
+    /// person asked to sign in.
+    var reason: String? = nil
 
     enum Mode: String, CaseIterable { case signIn = "Sign in", register = "Create account" }
 
@@ -35,6 +41,15 @@ struct AuthView: View {
     var body: some View {
         NavigationStack {
             Form {
+                // Sign-in only: "sign in again" above a create-account form is wrong.
+                if let reason, mode == .signIn {
+                    Section {
+                        Label(reason, systemImage: "key.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                    }
+                    .listRowBackground(Color.orange.opacity(0.14))
+                }
                 Section {
                     Picker("Mode", selection: $mode) {
                         ForEach(Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -109,7 +124,12 @@ struct AuthView: View {
             .navigationTitle(mode.rawValue)
             // Coming back after a lapsed session: it's the same person, so don't
             // make them retype an address the app already knows.
-            .onAppear { if email.isEmpty, let prev = sync.signedOutAccount { email = prev.email } }
+            .onAppear {
+                if email.isEmpty, let prev = sync.signedOutAccount { email = prev.email }
+                // Opened by hand or by the app, it has now been asked: a change
+                // queued behind it mustn't open a second one after a Cancel.
+                signedOutBanner?.askedToSignIn = true
+            }
             .toolbarBackground(background, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .navigationBarTitleDisplayMode(.inline)

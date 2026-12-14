@@ -69,6 +69,11 @@ public final class SyncEngine {
     /// Also what lets the next sign-in tell "the same person coming back" (merge
     /// normally) from "someone else" (ask).
     public private(set) var signedOutAccount: AuthUser?
+    /// Counts changes made while `signedOutAccount` is waiting for a sign-in.
+    /// The app watches it to ask for one right after the change is saved, so
+    /// reading logged while signed out reaches the account instead of piling up
+    /// on this phone. A device that never signed in doesn't count: nobody asks.
+    public private(set) var signedOutChanges = 0
     /// Non-nil while an earlier copy of this device's shelf can be restored.
     public private(set) var replacedCopy: ReplacedCopy?
     /// Set the moment a sync replaces unsynced local work, so the UI can offer
@@ -252,6 +257,9 @@ public final class SyncEngine {
         if isSignedIn, isDirty {
             pushed = (try? await push(force: false)) ?? false
         }
+        // Best effort: offline, the token is still dropped here, and it can only
+        // be used by whoever already holds a copy of it.
+        if isSignedIn { try? await client.logout() }
         tokens.delete()
         account = nil
         defaults.removeObject(forKey: Keys.account)
@@ -345,7 +353,10 @@ public final class SyncEngine {
     /// Debounced push, called after every change. Coalesced so a burst of edits
     /// costs one cloud write rather than one per keystroke.
     public func schedulePush() {
-        guard isSignedIn else { return }
+        guard isSignedIn else {
+            if signedOutAccount != nil { signedOutChanges += 1 }
+            return
+        }
         pushTask?.cancel()
         let elapsed = lastPushAt.map { Date().timeIntervalSince($0) } ?? .greatestFiniteMagnitude
         let delay = elapsed >= pushInterval ? 1.2 : (pushInterval - elapsed)
@@ -375,7 +386,7 @@ public final class SyncEngine {
             markSynced()
             return true
         } catch SyncClient.Failure.unauthorized {
-            handleAuthExpired()
+            expiredDuringSync()
             return false
         } catch SyncClient.Failure.conflict(let blob, let updatedAt) {
             // Both sides moved from the same base. Ask — do not guess.
@@ -434,10 +445,18 @@ public final class SyncEngine {
                 markSynced()
             }
         } catch SyncClient.Failure.unauthorized {
-            handleAuthExpired()
+            expiredDuringSync()
         } catch {
             apply(error)
         }
+    }
+
+    /// A sync just found the session over. If it was carrying changes, those are
+    /// the changes the sign-in prompt is for, so count them as made signed out:
+    /// otherwise the session someone just logged would get only the banner.
+    private func expiredDuringSync() {
+        handleAuthExpired()
+        if isDirty, signedOutAccount != nil { signedOutChanges += 1 }
     }
 
     /// Pull, but not more often than once a minute.

@@ -1,5 +1,6 @@
 import BookshelfCore
 import CoreSpotlight
+import Network
 import SwiftUI
 
 /// The tab shell.
@@ -18,6 +19,10 @@ struct RootView: View {
     @Environment(ThemeStore.self) private var themes
     @State private var editing: BookEditorTarget?
     @State private var signedOutBanner = SignedOutBannerModel()
+    @State private var askingToSignIn = false
+    /// A change is waiting for the moment it can ask (see `askToSignIn`).
+    @State private var askPending = false
+    @State private var connectivity = Connectivity()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -67,6 +72,10 @@ struct RootView: View {
         .sheet(item: Bindable(sync).pendingConflict) { conflict in
             ConflictResolutionView(conflict: conflict)
         }
+        .sheet(isPresented: $askingToSignIn) {
+            AuthView(reason: "Saved on this \(UIDevice.current.localizedModel). Your session ended, so sign in again to sync it to your account.")
+        }
+        .onChange(of: sync.signedOutChanges) { askToSignIn() }
         .overlay(alignment: .top) {
             if let message = store.loadError {
                 LoadErrorBanner(message: message)
@@ -76,7 +85,10 @@ struct RootView: View {
         // the dismissal they share lasts until the app is next opened.
         .environment(signedOutBanner)
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { signedOutBanner.dismissed = false }
+            if phase == .active {
+                signedOutBanner.dismissed = false
+                signedOutBanner.askedToSignIn = false
+            }
         }
         .overlay(alignment: .bottom) {
             if let offer = sync.undoOffer {
@@ -86,6 +98,42 @@ struct RootView: View {
             }
         }
         .animation(.snappy, value: sync.undoOffer)
+    }
+
+    /// A change was just saved while the session is lapsed: ask for a sign-in so
+    /// it syncs. The change is already on the phone, so a forgotten password or
+    /// no signal costs nothing. The ask waits for whatever the change was made in
+    /// (the log sheet, the reader's summary) to close first: SwiftUI drops a sheet
+    /// presented over another one, and a sign-in form over an open book would be
+    /// in the way of the very reading it's about.
+    private func askToSignIn() {
+        guard !askPending, stillWorthAsking else { return }
+        askPending = true
+        Task { @MainActor in
+            defer { askPending = false }
+            repeat {
+                try? await Task.sleep(for: .milliseconds(600))
+                // Re-checked every round: meanwhile they may have signed in, said
+                // "Not now", opened sign-in themselves or chosen to stay local.
+                guard stillWorthAsking else { return }
+                // Offline, a sign-in can't succeed; the banner says enough until
+                // the network is back.
+            } while Self.somethingIsPresented || !connectivity.isOnline
+            askingToSignIn = true
+        }
+    }
+
+    /// Once per app open, like the banner: cancelling the sheet means "not now".
+    private var stillWorthAsking: Bool {
+        !sync.isSignedIn && sync.signedOutAccount != nil
+            && !signedOutBanner.dismissed && !signedOutBanner.askedToSignIn
+    }
+
+    @MainActor private static var somethingIsPresented: Bool {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .contains { $0.isKeyWindow && $0.rootViewController?.presentedViewController != nil }
     }
 }
 
@@ -138,5 +186,28 @@ private struct LoadErrorBanner: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.red.opacity(0.15), in: .rect(cornerRadius: 12))
         .padding(.horizontal)
+    }
+}
+
+/// Whether the device has a network path at all, so the app doesn't open a
+/// sign-in form that can't succeed.
+@MainActor @Observable
+final class Connectivity {
+    private(set) var isOnline = true
+    @ObservationIgnored private let monitor = NWPathMonitor()
+
+    init() {
+        monitor.pathUpdateHandler = connectivityHandler { [weak self] online in self?.isOnline = online }
+        monitor.start(queue: DispatchQueue(label: "com.enkela.bookshelf.connectivity"))
+    }
+}
+
+/// At file scope on purpose: NWPathMonitor calls this on its own queue, and a
+/// closure written inside the @MainActor class above would inherit main-actor
+/// isolation and trip its assertion there.
+private func connectivityHandler(_ update: @escaping @Sendable @MainActor (Bool) -> Void) -> @Sendable (NWPath) -> Void {
+    { path in
+        let online = path.status == .satisfied
+        Task { @MainActor in update(online) }
     }
 }

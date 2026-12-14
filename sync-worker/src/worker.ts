@@ -8,7 +8,9 @@
  *                                         so without this we can't load the account
  *                                         behind it (change-password needs to).
  *   data:<userId>            -> { blob, updatedAt }
- *   rev:<userId>             -> unix seconds; every token issued before this is dead
+ *   rev:<userId>             -> { before, sids }: sessions begun before `before` (ms) are
+ *                               dead, and so is each session id in `sids` (signed out).
+ *                               Older values are a bare ms number, read as `before`.
  *   reset:<sha256(token)>    -> { email, uid, at }   single-use, 30 min
  *   throttle:<email>         -> failed logins for that account   (15 min)
  *   ipfail:<ip>              -> failed logins from that IP       (15 min)
@@ -196,7 +198,11 @@ function cleanName(v: unknown) {
 function publicUser(u: any) { return { id: u.id, email: u.email, fullName: u.fullName }; }
 
 // ---- HMAC session tokens ----------------------------------------------------
-const TOKEN_DAYS = 30;
+// A session lasts a year from its last use, not from sign-in: see renewedToken().
+// It used to be 30 days, and every lapse stranded a phone's reading on that phone
+// until someone noticed and signed in again. Signing out, or changing the
+// password (which revokes every session), is what ends one.
+const TOKEN_DAYS = 365;
 const WS_TICKET_S = 60;
 async function hmacKey(secret: string) {
   return crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
@@ -210,14 +216,22 @@ async function hmacKey(secret: string) {
  * is fully deterministic and two logins in the same instant produce literally the
  * same string, which makes "is this the old token or the new one?" unanswerable.
  * `aud` keeps a WebSocket ticket from being replayed against the REST API.
+ * `sid` and `st` name the SESSION rather than the token, and renewal carries both
+ * over unchanged: `sid` is what signing out revokes, and `st` (when the session
+ * began, ms) is what a password change is checked against. Checking the token's
+ * own `iat` let a renewal minted during the minute a revocation takes to reach
+ * every edge (KV is eventually consistent) carry a post-revocation `iat` and
+ * outlive the revocation for good.
  */
-async function makeToken(uid: string, secret: string, opts?: { seconds?: number; aud?: string; club?: string; iatMs?: number }) {
+async function makeToken(uid: string, secret: string, opts?: { seconds?: number; aud?: string; club?: string; iatMs?: number; sid?: string; st?: number }) {
   const iat = opts && opts.iatMs ? opts.iatMs : Date.now();
   const payload: Record<string, unknown> = {
     uid, iat,
     exp: Math.floor(iat / 1000) + (opts && opts.seconds ? opts.seconds : TOKEN_DAYS * 86400),
     aud: (opts && opts.aud) || "api",
     jti: b64url(randomBytes(9)),
+    sid: (opts && opts.sid) || b64url(randomBytes(9)),
+    st: (opts && opts.st) || iat,
   };
   if (opts && opts.club) payload.club = opts.club;
   const body = b64url(enc.encode(JSON.stringify(payload)));
@@ -242,16 +256,47 @@ async function verifyToken(token: string, env: Env, aud = "api") {
     if (!payload.exp || payload.exp < Math.floor(Date.now() / 1000)) return null;
     // Tokens minted before `aud` existed are API session tokens.
     if ((payload.aud || "api") !== aud) return null;
+    // Tokens minted before sessions had ids: the jti (random per token) names the
+    // session, or the signature for the oldest ones, so every parallel renewal of
+    // the same old token lands in the same session. The start falls back to iat.
+    payload.sid = String(payload.sid || payload.jti || sig.slice(0, 16));
+    payload.st = Number(payload.st || payload.iat || 0);
   } catch (e) { return null; }
   // Revocation. One KV read per authenticated request buys "changing my password
   // signs my other devices out", which is the whole point of changing it after a
-  // laptop goes missing. The key only exists once someone has actually revoked,
-  // and it expires with the longest-lived token it could invalidate.
-  // A token predating `iat` (issued before this code shipped) counts as 0, so a
+  // laptop goes missing, and "signing out ends that session" for a copied token.
+  // The key only exists once someone has actually revoked or signed out.
+  // A token predating `iat` (issued before this code shipped) starts at 0, so a
   // revocation evicts it — which is the safe direction to fail.
-  const notBefore = Number(await env.BOOKSHELF.get("rev:" + payload.uid)) || 0;
-  if (notBefore && Number(payload.iat || 0) < notBefore) return null;
+  const rev = parseRev(await env.BOOKSHELF.get("rev:" + payload.uid));
+  if (rev.before && payload.st < rev.before) return null;
+  if (rev.sids[payload.sid]) return null;
   return payload;
+}
+type Rev = { before: number; sids: Record<string, number> };
+function parseRev(raw: string | null): Rev {
+  if (!raw) return { before: 0, sids: {} };
+  const n = Number(raw);
+  if (!isNaN(n)) return { before: n, sids: {} }; // the original format: the boundary alone
+  try {
+    const v = JSON.parse(raw);
+    return { before: Number(v && v.before) || 0, sids: v && v.sids && typeof v.sids === "object" ? v.sids : {} };
+  } catch (e) { return { before: 0, sids: {} }; }
+}
+/**
+ * Read-modify-write of rev:<uid>. Each entry is kept as long as a token it kills
+ * could still be alive: once a revocation is visible a session can't renew, so
+ * its last token is dead TOKEN_DAYS later (plus the hour of slack that covers KV
+ * propagation), and the entry is pruned after that.
+ */
+const REV_KEEP_S = TOKEN_DAYS * 86400 + 3600;
+async function updateRev(env: Env, uid: string, change: (rev: Rev) => void) {
+  const rev = parseRev(await env.BOOKSHELF.get("rev:" + uid));
+  change(rev);
+  const cutoff = Date.now() - REV_KEEP_S * 1000;
+  if (rev.before < cutoff) rev.before = 0;
+  for (const k of Object.keys(rev.sids)) if (!(Number(rev.sids[k]) >= cutoff)) delete rev.sids[k];
+  await env.BOOKSHELF.put("rev:" + uid, JSON.stringify(rev), { expirationTtl: REV_KEEP_S });
 }
 /**
  * Kills every token issued before now, and returns the boundary so the caller can
@@ -262,21 +307,36 @@ async function verifyToken(token: string, env: Env, aud = "api") {
  */
 async function revokeSessions(env: Env, uid: string) {
   const boundaryMs = Date.now();
-  await env.BOOKSHELF.put("rev:" + uid, String(boundaryMs), { expirationTtl: TOKEN_DAYS * 86400 + 3600 });
+  await updateRev(env, uid, (rev) => { rev.before = Math.max(rev.before, boundaryMs); });
   return boundaryMs;
 }
 /**
- * Sliding sessions. A token past half its life gets a fresh one attached to any
- * successful response (X-Session-Token), so a device that opens the app at least
- * every TOKEN_DAYS/2 days is never signed out behind its owner's back — which is
- * what used to happen at day 30, silently, mid-use.
- *
- * The age check decodes the payload WITHOUT verifying it, so a young token (the
- * common case) costs nothing extra. Only an old one pays for the full verify and
- * its revocation read, and a revoked or forged token is never renewed. A token
- * with no `iat` predates it and counts as old.
+ * Signing out ends that session on the server too, so a copy of its token (a
+ * shared computer, a synced browser profile, a backup) stops working with it.
+ * Other devices keep their own sessions. Answering 200 when the token is already
+ * dead is deliberate: signing out of nothing has succeeded.
  */
-const RENEW_AFTER_MS = TOKEN_DAYS * 86400 * 1000 / 2;
+async function logout(request: Request, env: Env) {
+  const auth = await requireAuth(request, env);
+  if (auth) await updateRev(env, auth.uid, (rev) => { rev.sids[auth.sid] = Date.now(); });
+  return json({ ok: true });
+}
+/**
+ * Sliding sessions. A token more than a day old gets a fresh one attached to any
+ * successful response (X-Session-Token), so the year restarts every day the app
+ * is used: a device is only signed out by a full year of silence, a sign-out or
+ * a password change. Renewing at half-life (the old rule) still let a phone that
+ * sat unopened past day 30 lapse, and that was the "it always expires" complaint.
+ * Tokens minted under the old 30-day rule are swapped for a year-long one on
+ * their next request.
+ *
+ * The age check decodes the payload WITHOUT verifying it, so a token renewed
+ * today (the common case) costs nothing extra. An older one pays for the full
+ * verify and its revocation read, once a day per device and with no KV write,
+ * and a revoked or forged token is never renewed. A token with no `iat`
+ * predates it and counts as old.
+ */
+const RENEW_AFTER_MS = 86400 * 1000;
 async function renewedToken(request: Request, env: Env, res: Response) {
   if (res.status >= 400) return null;
   const h = request.headers.get("Authorization") || "";
@@ -287,7 +347,7 @@ async function renewedToken(request: Request, env: Env, res: Response) {
   if (Date.now() - iat < RENEW_AFTER_MS) return null;
   const payload = await verifyToken(token, env);
   if (!payload) return null;
-  return makeToken(payload.uid, env.AUTH_SECRET);
+  return makeToken(payload.uid, env.AUTH_SECRET, { sid: payload.sid, st: payload.st });
 }
 async function requireAuth(request: Request, env: Env) {
   const h = request.headers.get("Authorization") || "";
@@ -725,7 +785,7 @@ function notifyClub(env: Env, ctx: ExecutionContext | null, clubId: string, payl
 }
 // A browser can't set an Authorization header on a WebSocket handshake, so the
 // credential has to ride in the URL — and URLs end up in proxy logs, Cloudflare
-// access logs and browser history. So don't send the 30-day session token: trade
+// access logs and browser history. So don't send the year-long session token: trade
 // it for a 60-second ticket that only opens this one club's socket and is
 // rejected outright by every REST endpoint (aud: "ws").
 async function clubWsTicket(clubId: string, auth: { uid: string }, env: Env) {
@@ -1211,7 +1271,7 @@ async function moderationRouter(url: URL, request: Request, env: Env) {
   return json({ error: "Not found" }, 404);
 }
 
-// A 30-day token is only as strong as the key that signs it: with a short secret,
+// A year-long token is only as strong as the key that signs it: with a short secret,
 // forging one is a brute force away and every account is open. `openssl rand -hex 32`
 // gives 64 chars — refuse to serve rather than pretend to be authenticated.
 const MIN_SECRET_CHARS = 32;
@@ -1220,6 +1280,7 @@ async function route(url: URL, request: Request, env: Env, ctx: ExecutionContext
   const m = request.method;
   if (url.pathname === "/api/register" && m === "POST") return register(request, env, env.AUTH_SECRET);
   if (url.pathname === "/api/login" && m === "POST") return login(request, env, env.AUTH_SECRET);
+  if (url.pathname === "/api/logout" && m === "POST") return logout(request, env);
   if (url.pathname === "/api/password/change" && m === "POST") return passwordChange(request, env, env.AUTH_SECRET);
   if (url.pathname === "/api/password/forgot" && m === "POST") return passwordForgot(request, env, ctx);
   if (url.pathname === "/api/password/reset" && m === "POST") return passwordReset(request, env, env.AUTH_SECRET);

@@ -60,7 +60,7 @@ const SIGNEDOUT_KEY = "enkelas-bookshelf-signedout";
 // changes the account didn't — the undo for picking the wrong side.
 const REPLACED_KEY = "enkelas-bookshelf-replaced";
 const SCHEMA_VERSION = 1;
-const APP_VERSION = "2026.09.30b"; // bump alongside the sw.js CACHE version on each release
+const APP_VERSION = "2026.12.14"; // bump alongside the sw.js CACHE version on each release
 const DAY = 86400000;
 // URL of the Cloudflare sync worker. Empty = no accounts/sync (app stays fully local).
 // Set after deploy; a per-device override can be set via localStorage "enkelas-sync-api".
@@ -503,7 +503,9 @@ async function persist() {
     }
   }
 }
-function commit() { state.updatedAt = new Date().toISOString(); invalidateDerived(); render(); persist(); schedulePush(); }
+// `background` marks housekeeping nobody asked for (the cover backfill): it syncs
+// like any change, but it never asks a signed-out person to sign in.
+function commit(opts?: { background?: boolean }) { state.updatedAt = new Date().toISOString(); invalidateDerived(); render(); persist(); schedulePush(!!(opts && opts.background)); }
 
 // ---------------------------------------------------------------------------
 // Theme
@@ -525,6 +527,10 @@ function toggleTheme() {
 // ---------------------------------------------------------------------------
 let auth: Auth | null = loadAuth();
 let pushTimer: ReturnType<typeof setTimeout> | null = null;
+// The sign-in ask after a signed-out change (askToSignIn): whether it has been
+// put this app-open, and the timer of one waiting for the screen to be free.
+let signInAsked = false;
+let signInAskTimer: ReturnType<typeof setTimeout> | null = null;
 let authMode: "login" | "register" = "login";
 let lastPushAt = 0, lastPullAt = 0;
 // Free Workers KV tier is tight on writes (~1k/day). Coalesce cloud writes so
@@ -622,7 +628,7 @@ async function apiFetch(path: string, opts?: RequestInit): Promise<{ res: Respon
   if (auth && auth.token) headers["Authorization"] = "Bearer " + auth.token;
   const sentToken = auth && auth.token;
   const res = await fetch(SYNC_API.replace(/\/$/, "") + path, Object.assign({}, opts, { headers }));
-  // Sliding session: the server swaps in a fresh token once ours is half used.
+  // Sliding session: the server swaps in a fresh token once ours is a day old.
   // Only adopt it if we're still on the session that asked — a sign-out or a
   // new sign-in during the request must not be overwritten by a stale one.
   const renewed = res.headers.get("X-Session-Token");
@@ -751,7 +757,8 @@ async function afterSignIn(mode: string) {
   }
 }
 
-function schedulePush() {
+function schedulePush(background = false) {
+  if (syncEnabled() && !auth) { if (!background) askToSignIn(); return; }
   if (!syncEnabled() || !auth) return;
   clearTimeout(pushTimer!);
   const since = Date.now() - lastPushAt;
@@ -767,7 +774,7 @@ async function pushData(force: boolean) {
   if (force) body.force = true; else body.baseUpdatedAt = loadSyncBase();
   try {
     const { res, data } = await apiFetch("/api/data", { method: "PUT", body: JSON.stringify(body) });
-    if (res.status === 401) { handleAuthExpired(); return false; }
+    if (res.status === 401) { expiredDuringSync(); return false; }
     if (res.status === 409 && data && data.blob) {
       const useServer = confirm("Your bookshelf was changed on another device, and this one has changes too.\n\nOK = use that newer version here (this device's copy is saved first, so you can undo).\nCancel = overwrite it with this device's version.");
       logConflict("sync push", useServer ? "took the other device's newer copy" : "overwrote with this device's copy");
@@ -785,7 +792,7 @@ async function pullData() {
   lastPullAt = Date.now();
   try {
     const { res, data } = await apiFetch("/api/data", { method: "GET" });
-    if (res.status === 401) { handleAuthExpired(); return; }
+    if (res.status === 401) { expiredDuringSync(); return; }
     if (!res.ok || !data) { setSyncStatus("error"); return; }
     if (data.blob) {
       const serverU = data.updatedAt || "";
@@ -836,6 +843,13 @@ function handleAuthExpired() {
   setSyncStatus("needslogin");
   toast("🔑", "Please sign in again", "Your session expired. Your changes are safe on this device.");
 }
+// A sync just found the session over. If it was carrying changes, those are the
+// changes the sign-in ask is for: without this, the session someone just logged
+// would get only the toast and the banner.
+function expiredDuringSync() {
+  handleAuthExpired();
+  if (isDirty()) askToSignIn();
+}
 // Signing out is a privacy boundary: back the data up to the account,
 // then leave this device as a blank shelf (nothing of the previous user).
 async function logout() {
@@ -844,6 +858,10 @@ async function logout() {
   clearTimeout(pushTimer!);
   const backedUp = await pushData(false);
   if (!backedUp && !confirm("Couldn't back up your latest changes — are you offline?\n\nSign out anyway? Changes made since the last sync will be lost.")) return;
+  // End the session on the server too, so a copy of this token (a synced browser
+  // profile, a shared computer) stops working with it. Best effort and capped:
+  // offline, signing out still has to happen.
+  if (auth) await Promise.race([apiFetch("/api/logout", { method: "POST" }).catch(() => null), sleep(4000)]);
   saveAuth(null);
   saveSyncBase(null);
   saveSignedOut(null);
@@ -866,7 +884,12 @@ async function logout() {
   toast("👋", "Signed out", "This device is a blank shelf now — sign in to bring your books back.");
 }
 
-function openAuthModal(mode: "login" | "register") {
+function openAuthModal(mode: "login" | "register", why = "") {
+  // However it was opened, sign-in has now been put to them: a change queued
+  // behind it mustn't open a second one the moment they press Cancel.
+  signInAsked = true;
+  if (signInAskTimer) { clearTimeout(signInAskTimer); signInAskTimer = null; }
+  $("#auth-why").textContent = why;
   setAuthMode(mode || "login");
   clearPasswordFields("#auth-form");
   const prev = loadSignedOut();
@@ -886,6 +909,8 @@ function setAuthMode(mode: "login" | "register") {
   $("#auth-strength").hidden = mode !== "register";
   $("#auth-forgot").hidden = mode !== "login";
   $("#auth-terms").hidden = mode !== "register";
+  // "Sign in again" above a create-account form would be wrong.
+  $("#auth-why").hidden = mode !== "login" || !$("#auth-why").textContent;
   $("#auth-title").textContent = mode === "register" ? "Create your account" : "Log in";
   $<HTMLButtonElement>("#auth-submit").textContent = mode === "register" ? "Create account" : "Log in";
   // Tells a password manager to offer a generated password rather than the one
@@ -1097,6 +1122,28 @@ function renderAccount() {
 // "Not now" hides it until the app is next opened or brought back — a reminder
 // each time, never a wall (and never a trap for an account that no longer exists).
 let signedOutBannerDismissed = false;
+// A change made while the session is lapsed is saved here first, and THEN the
+// app asks for a sign-in, so the change reaches the account instead of piling
+// up behind a banner. Asking before saving would lose the session being logged
+// to a forgotten password or a dead connection. Once per app open: cancelling
+// means "not now", same as the banner's button, and the banner stays up. The
+// modal waits for whatever is open (a modal, the eReader, a focused field), so
+// it never lands on top of the reading it's asking about.
+function askToSignIn() {
+  const worthAsking = () => !auth && !signInAsked && !signedOutBannerDismissed && !!loadSignedOut();
+  if (signInAskTimer || !worthAsking()) return;
+  const tryOpen = () => {
+    signInAskTimer = null;
+    // Re-checked every round: meanwhile they may have signed in, said "Not
+    // now", opened sign-in themselves or chosen to keep this device local.
+    if (!worthAsking()) return;
+    // Offline, a sign-in can't succeed; the banner says enough until it's back.
+    if (navigator.onLine === false) { signInAskTimer = setTimeout(tryOpen, 5000); return; }
+    if (document.hidden || appIsBusy()) { signInAskTimer = setTimeout(tryOpen, 800); return; }
+    openAuthModal("login", "Saved on this device. Your session ended, so sign in again to sync it to your account.");
+  };
+  signInAskTimer = setTimeout(tryOpen, 400);
+}
 function renderSignedOutBanner() {
   const el = document.getElementById("signedout-banner");
   if (!el) return;
@@ -1622,7 +1669,7 @@ async function backfillCovers(force?: boolean) {
       }
       await sleep(350);
     }
-    if (todo.length) commit();
+    if (todo.length) commit({ background: true });
     if (found) toast("🖼", "Covers found", found + " missing cover" + (found === 1 ? "" : "s") + " filled in");
   } finally { coverBackfillBusy = false; }
 }
@@ -6501,7 +6548,9 @@ function init() {
     else if (t.closest("[data-sob-dismiss]")) { signedOutBannerDismissed = true; renderSignedOutBanner(); }
   });
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && signedOutBannerDismissed) { signedOutBannerDismissed = false; renderSignedOutBanner(); }
+    if (document.hidden) return;
+    signInAsked = false; // next change after coming back asks again
+    if (signedOutBannerDismissed) { signedOutBannerDismissed = false; renderSignedOutBanner(); }
   });
 
   // PWA install + first-run onboarding

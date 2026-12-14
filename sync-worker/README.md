@@ -7,15 +7,17 @@ KV free plan (no credit card).
 ## Endpoints
 - `POST /api/register` `{ email, fullName, password }` → `{ token, user }`
 - `POST /api/login` `{ email, password }` → `{ token, user }`
+- `POST /api/logout` (Bearer token) → `{ ok }`: ends that session server-side, every copy of its token included
 - `GET  /api/data` (Bearer token) → `{ blob, updatedAt }`
 - `PUT  /api/data` (Bearer token) `{ blob, updatedAt, baseUpdatedAt | force }` → `{ ok, updatedAt }` (or `409` with the server copy on conflict)
 - `DELETE /api/account` (Bearer token) `{ password }` → `{ ok, deleted: { clubs, recs } }`
 
 Passwords are salted + PBKDF2-hashed (never stored in plaintext); sessions are HMAC-signed
-tokens (30-day expiry) signed with the `AUTH_SECRET` secret. Sessions slide: any successful
-authenticated response to a token more than 15 days old carries a fresh one in the
-`X-Session-Token` header (exposed to the browser via CORS), so a device used at least every
-couple of weeks is never signed out. A revoked token (password change) is never renewed.
+tokens (one-year expiry) signed with the `AUTH_SECRET` secret. Sessions slide: any successful
+authenticated response to a token more than a day old carries a fresh one in the
+`X-Session-Token` header (exposed to the browser via CORS), so the year restarts every day the
+app is used and a device is only signed out by a year of disuse, a sign-out or a password
+change. A revoked token (password change) is never renewed.
 
 ### Moderation (needs the D1 tables — see *Schema migrations*)
 - `POST /api/recs/<id>/report` `{ reason, detail? }` → `{ ok, hidden }`

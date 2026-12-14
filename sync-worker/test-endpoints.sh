@@ -115,29 +115,60 @@ printf '%s' "$HDRS" | grep -q 'cache-control: no-store' && pass "responses set C
 
 say ""
 say "Sliding sessions"
-# mint_token <uid> <age-in-days> — signs a token the way makeToken does, with the
-# secret this script handed wrangler, so the renewal threshold can be tested
-# without waiting fifteen days.
-mint_token() { python3 - "$1" "$2" <<'PY'
+# mint_token <uid> <age-in-days> [<lifetime-in-days>] [<session-id>] — signs a
+# token the way makeToken does, with the secret this script handed wrangler, so
+# the renewal rules can be tested without waiting for a token to age. The
+# lifetime defaults to 365; 30 is a token minted before sessions became
+# year-long. A session id makes it another token of that session, begun now.
+mint_token() { python3 - "$1" "$2" "${3:-365}" "${4:-}" <<'PY2'
 import sys, json, time, hmac, hashlib, base64, os
 b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()
 iat = int((time.time() - float(sys.argv[2]) * 86400) * 1000)
-body = b64(json.dumps({"uid": sys.argv[1], "iat": iat, "exp": iat // 1000 + 30 * 86400, "aud": "api", "jti": b64(os.urandom(9))}).encode())
+claims = {"uid": sys.argv[1], "iat": iat, "exp": iat // 1000 + int(sys.argv[3]) * 86400, "aud": "api", "jti": b64(os.urandom(9))}
+if sys.argv[4]: claims.update(sid=sys.argv[4], st=int(time.time() * 1000))
+body = b64(json.dumps(claims).encode())
 sig = hmac.new(b"test-secret-for-endpoint-tests-at-least-32-chars", body.encode(), hashlib.sha256).digest()
 print(body + "." + b64(sig))
-PY
+PY2
 }
+# days_left <token> — whole days until the token's exp.
+days_left() { python3 -c "import sys,json,base64,time;p=sys.argv[1].split('.')[0];print(int((json.loads(base64.urlsafe_b64decode(p+'='*(-len(p)%4)))['exp']-time.time())//86400))" "$1"; }
+renewed_from() { curl -s -D - -o /dev/null "$BASE/api/data" -H "authorization: Bearer $1" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-session-token"{print $2}'; }
 UID1=$(python3 -c "import sys,json,base64;p=sys.argv[1].split('.')[0];print(json.loads(base64.urlsafe_b64decode(p+'='*(-len(p)%4)))['uid'])" "$T1")
+[ "$(days_left "$T1")" -ge 364 ] && pass "a new sign-in lasts a year" || fail "a new sign-in lasts a year (got $(days_left "$T1") days)"
 R=$(curl -s -D - -o /dev/null "$BASE/api/data" -H "authorization: Bearer $T1" | tr 'A-Z' 'a-z')
-printf '%s' "$R" | grep -q 'x-session-token:' && fail "a fresh token is not renewed" || pass "a fresh token is not renewed"
-OLD=$(mint_token "$UID1" 20)
-R=$(curl -s -D - -o /dev/null "$BASE/api/data" -H "authorization: Bearer $OLD")
+printf '%s' "$R" | grep -q 'x-session-token:' && fail "a token renewed today is not renewed again" || pass "a token renewed today is not renewed again"
+R=$(curl -s -D - -o /dev/null "$BASE/api/data" -H "authorization: Bearer $(mint_token "$UID1" 2)")
 NEWT=$(printf '%s' "$R" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-session-token"{print $2}')
-[ -n "$NEWT" ] && pass "a token past half its life comes back renewed" || fail "a token past half its life comes back renewed"
+[ -n "$NEWT" ] && pass "a token two days old comes back renewed" || fail "a token two days old comes back renewed"
 check "…and the renewed token works" "200" "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/data" -H "authorization: Bearer $NEWT")"
+[ "$(days_left "$NEWT")" -ge 364 ] && pass "…for another full year" || fail "…for another full year (got $(days_left "$NEWT") days)"
 printf '%s' "$R" | tr 'A-Z' 'a-z' | grep -q 'access-control-expose-headers: x-session-token' && pass "…and the browser is allowed to read it" || fail "…and the browser is allowed to read it"
-R=$(curl -s -D - -o /dev/null "$BASE/api/data" -H "authorization: Bearer $(mint_token "$UID1" 31)" | tr 'A-Z' 'a-z')
-printf '%s' "$R" | grep -q 'x-session-token:' && fail "an expired token is never renewed" || pass "an expired token is never renewed"
+LEGACY=$(renewed_from "$(mint_token "$UID1" 5 30)")
+[ -n "$LEGACY" ] && [ "$(days_left "$LEGACY")" -ge 364 ] && pass "an old 30-day session is upgraded to a year on its next request" || fail "an old 30-day session is upgraded to a year on its next request"
+[ -z "$(renewed_from "$(mint_token "$UID1" 31 30)")" ] && pass "an expired token is never renewed" || fail "an expired token is never renewed"
+claim() { python3 -c "import sys,json,base64;p=sys.argv[1].split('.')[0];print(json.loads(base64.urlsafe_b64decode(p+'='*(-len(p)%4))).get(sys.argv[2],''))" "$1" "$2"; }
+KEPT=$(renewed_from "$(mint_token "$UID1" 3 365 kept-session)")
+check "renewal keeps the session id" "kept-session" "$(claim "$KEPT" sid)"
+
+say ""
+say "Sign-out"
+# Two sessions on one account: signing out of one must not touch the other, and
+# must kill every token of that session, not just the one that asked.
+R=$(curl -s -X POST "$BASE/api/login" -H 'content-type: application/json' \
+  -d "{\"email\":\"$U1\",\"password\":\"correct-horse-1\"}")
+SO1=$(printf '%s' "$R" | json "['token']")
+R=$(curl -s -X POST "$BASE/api/login" -H 'content-type: application/json' \
+  -d "{\"email\":\"$U1\",\"password\":\"correct-horse-1\"}")
+SO2=$(printf '%s' "$R" | json "['token']")
+COPY=$(mint_token "$UID1" 2 365 "$(claim "$SO1" sid)")
+R=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/logout" -H "authorization: Bearer $SO1")
+check "sign-out answers 200" "200" "$R"
+check "the signed-out token stops working" "401" "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/data" -H "authorization: Bearer $SO1")"
+check "…and so does any copy of that session" "401" "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/data" -H "authorization: Bearer $COPY")"
+check "another session on the same account keeps working" "200" "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/data" -H "authorization: Bearer $SO2")"
+R=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/logout" -H "authorization: Bearer $SO1")
+check "signing out of a dead session is still 200" "200" "$R"
 
 say ""
 say "Password policy (new passwords only — old accounts are never re-checked)"
@@ -309,7 +340,7 @@ if [ "$CLUBS_ON" = "True" ]; then
 
   # Realtime credentials. A WebSocket URL can't carry an Authorization header, so
   # whatever it does carry ends up in proxy and access logs — which is why it's a
-  # 60-second club-scoped ticket rather than the 30-day session token.
+  # 60-second club-scoped ticket rather than the year-long session token.
   TICKET=$(curl -s -X POST "$BASE/api/clubs/$CLUB/ws-ticket" -H "authorization: Bearer $T1" | json "['ticket']")
   [ -n "$TICKET" ] && pass "a member can mint a WebSocket ticket" || fail "a member can mint a WebSocket ticket"
   # The ticket must be useless against the REST API, or handing it over in a URL

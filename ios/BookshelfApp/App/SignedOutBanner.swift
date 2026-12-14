@@ -8,6 +8,10 @@ import SwiftUI
 @Observable
 final class SignedOutBannerModel {
     var dismissed = false
+    /// Sign-in has been put to the person since the app last came forward: by
+    /// the app after a signed-out change, or by them opening it from anywhere.
+    /// Either way, the next change doesn't ask again until the next open.
+    var askedToSignIn = false
 }
 
 extension View {

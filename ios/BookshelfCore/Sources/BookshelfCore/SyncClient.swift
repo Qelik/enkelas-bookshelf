@@ -88,7 +88,7 @@ public actor SyncClient {
     /// per request removes the window instead of narrowing it.
     private let tokenProvider: @Sendable () -> String?
     /// Called with (the token a request carried, its replacement) when the server
-    /// renews a session past half its life — see `renewedToken()` in worker.ts.
+    /// renews a session more than a day old — see `renewedToken()` in worker.ts.
     private let tokenRenewed: @Sendable (_ sent: String, _ fresh: String) -> Void
 
     public init(
@@ -135,6 +135,12 @@ public actor SyncClient {
     /// must not be enough to erase somebody's library.
     public func deleteAccount(password: String) async throws {
         _ = try await send(method: "DELETE", path: "/api/account", body: ["password": password])
+    }
+
+    /// Ends this session on the server, so a copy of its token (a backup, a
+    /// borrowed phone) stops working too. Sessions on other devices carry on.
+    public func logout() async throws {
+        _ = try await send(method: "POST", path: "/api/logout", body: nil)
     }
 
     private func authCall(_ path: String, _ body: [String: String]) async throws -> AuthResponse {
@@ -230,13 +236,18 @@ public actor SyncClient {
         let status = http?.statusCode ?? 0
         switch status {
         case 200...299:
-            // Sliding session: a token past half its life comes back replaced, so
-            // a phone that opens the app every couple of weeks is never signed out.
+            // Sliding session: a token more than a day old comes back replaced with
+            // a fresh year, so a phone that's used is never signed out.
             if let token, let fresh = http?.value(forHTTPHeaderField: "X-Session-Token"), !fresh.isEmpty {
                 tokenRenewed(token, fresh)
             }
             return data
         case 401:
+            // Only a request that carried a token can say the session is over. One
+            // sent without (sign-in with a wrong password, or a token store that
+            // couldn't be read for a moment) gets the server's own words instead
+            // of "your session expired", and never signs anyone out.
+            guard token != nil else { throw Failure.server(status: 401, message: Self.message(from: data)) }
             throw Failure.unauthorized
         case 409:
             // The body carries the server's copy — hand it back rather than

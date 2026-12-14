@@ -1241,6 +1241,9 @@ html[data-theme="dark"] .lent-badge.overdue { background: #40291a; color: #e0a07
 .signedout-banner .sob-btn, .signedout-banner .sob-dismiss { flex-shrink: 0; }
 .signedout-banner .sob-dismiss { color: inherit; }
 html[data-theme="dark"] .signedout-banner { background: #3a2e17; color: #f3dcae; border-color: #6b5427; }
+/* The same amber, inside the sign-in modal the app opens after a signed-out change. */
+.auth-why { margin: 14px 0 0; padding: 10px 12px; border-radius: 10px; background: #fff4e0; color: #6b4a12; border: 1px solid #f0d19a; font-size: 13.5px; line-height: 1.4; }
+html[data-theme="dark"] .auth-why { background: #3a2e17; color: #f3dcae; border-color: #6b5427; }
 @media (max-width: 720px) {
   .signedout-banner { margin: 12px 16px 0; font-size: 13px; flex-wrap: wrap; }
 }

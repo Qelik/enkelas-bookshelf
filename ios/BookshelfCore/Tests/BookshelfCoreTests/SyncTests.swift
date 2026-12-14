@@ -287,6 +287,97 @@ struct SyncTests {
         #expect(relaunched.signedOutAccount?.email == "a@test.local")
     }
 
+    @Test("a change made while the session is lapsed asks for a sign-in")
+    func lapsedChangeAsksToSignIn() async throws {
+        let (engine, _, _, _) = await Self.expiredWithOfflineWork()
+        let before = engine.signedOutChanges
+
+        // What every commit calls (BookshelfApp wires store.onCommit to it).
+        engine.schedulePush()
+
+        // The app watches this count to open the sign-in sheet once the change
+        // is saved; nothing was sent, because there's no session to send it on.
+        #expect(engine.signedOutChanges == before + 1)
+        #expect(engine.status == .needsLogin)
+    }
+
+    @Test("a sync that finds the session over with changes aboard asks to sign in")
+    func expiryWithChangesAsks() async throws {
+        // The session someone just logged is the one that hit the 401; it must
+        // get the prompt, not only the banner.
+        let (engine, _, _, _) = await Self.expiredWithOfflineWork()
+        #expect(engine.status == .needsLogin)
+        #expect(engine.signedOutChanges == 1)
+    }
+
+    @Test("a sync that finds the session over with nothing to send doesn't ask")
+    func expiryWhileCleanDoesNotAsk() async throws {
+        let (engine, store, defaults, _) = Self.makeEngine(localBooks: [Fixture.book(id: "b1")])
+        defaults.set(store.state.updatedAt, forKey: "enkelas-sync-base")
+        StubServer.routes["GET /api/data"] = .init(401, #"{"error":"Not signed in."}"#)
+
+        await engine.pull()
+
+        #expect(engine.status == .needsLogin)
+        #expect(engine.signedOutChanges == 0)
+    }
+
+    @Test("a wrong password at sign-in shows the server's words, not 'session expired'")
+    func wrongPasswordIsNotAnExpiry() async throws {
+        let (engine, _, _, _) = Self.makeEngine(signedIn: false)
+        StubServer.routes["POST /api/login"] = .init(401, #"{"error":"Wrong email or password."}"#)
+
+        var message: String?
+        do { try await engine.signIn(email: "a@test.local", password: "not-the-password") }
+        catch { message = error.localizedDescription }
+
+        #expect(message == "Wrong email or password.")
+        #expect(engine.signedOutAccount == nil)
+    }
+
+    @Test("a request that went out without a token can't sign anyone out")
+    func tokenlessRequestNeverSignsOut() async throws {
+        // What a token store unreadable for a moment looks like from here: the
+        // engine is signed in, the request carried nothing, the server said 401.
+        let (engine, _, _, tokens) = Self.makeEngine(localBooks: [Fixture.book(id: "b1")])
+        tokens.delete()
+        StubServer.routes["PUT /api/data"] = .init(401, #"{"error":"Not signed in."}"#)
+
+        _ = try? await engine.push(force: false)
+
+        #expect(engine.isSignedIn)
+        #expect(engine.status != .needsLogin)
+        #expect(engine.signedOutAccount == nil)
+    }
+
+    @Test("signing out ends the session on the server, not just on the phone")
+    func signOutRevokesServerSide() async throws {
+        let (engine, _, _, tokens) = Self.makeEngine(localBooks: [Fixture.book(id: "b1")])
+        StubServer.routes["POST /api/logout"] = .init(200, #"{"ok":true}"#)
+
+        await engine.signOut()
+
+        let logout = try #require(StubServer.requests("/api/logout").first)
+        #expect(logout.authorization == "Bearer test-token")
+        #expect(tokens.read() == nil)
+    }
+
+    @Test("signing out offline still signs out")
+    func signOutOfflineStillSignsOut() async throws {
+        let (engine, _, _, tokens) = Self.makeEngine(localBooks: [Fixture.book(id: "b1")])
+        // No route for /api/logout: the stub answers it as a failure.
+        await engine.signOut()
+        #expect(!engine.isSignedIn)
+        #expect(tokens.read() == nil)
+    }
+
+    @Test("a shelf that never synced is never asked to sign in")
+    func localChangeDoesNotAsk() async throws {
+        let (engine, _, _, _) = Self.makeEngine(localBooks: [Fixture.book(id: "b1")], signedIn: false)
+        engine.schedulePush()
+        #expect(engine.signedOutChanges == 0)
+    }
+
     @Test("the same account signing back in uploads offline work without asking")
     func resumeMergesQuietly() async throws {
         let (engine, store, _, _) = await Self.expiredWithOfflineWork()
@@ -531,7 +622,7 @@ struct SyncTests {
 
         #expect(tokens.read() == "secret-token")
         // UserDefaults is a plist in the container: backed up, restorable and
-        // readable. A 30-day bearer token does not belong in it.
+        // readable. A year-long bearer token does not belong in it.
         let dump = defaults.dictionaryRepresentation().values
             .compactMap { $0 as? String }
             .joined(separator: " ")

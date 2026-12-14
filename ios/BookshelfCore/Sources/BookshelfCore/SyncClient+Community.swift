@@ -176,7 +176,7 @@ public extension SyncClient {
     ///
     /// A WebSocket handshake can't carry an Authorization header, so whatever it
     /// does carry ends up in proxy and access logs. That is why this is a
-    /// 60-second ticket for one room rather than the 30-day session token — the
+    /// 60-second ticket for one room rather than the year-long session token — the
     /// REST API rejects it outright.
     func webSocketTicket(clubID: String) async throws -> String {
         let data = try await post("/api/clubs/\(clubID)/ws-ticket", [:])
