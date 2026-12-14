@@ -2272,6 +2272,7 @@ function coverHTML(book, cls) {
 //   tile — coverHTML's coverless title tile: same classes, title from data-title
 //   ph   — the add/edit form preview's "No cover" (replaces the whole box)
 //   cand — an Auto-fetch candidate's 📕
+//   rec  — a community recommendation's 📖 placeholder, as recCardHTML draws it with no URL
 // Text goes in through textContent, so a title is never parsed as markup.
 function fallbackEl(tag, cls, text) {
     const el = document.createElement(tag);
@@ -2287,6 +2288,8 @@ function swapBrokenImage(img) {
         img.parentElement?.replaceChildren(fallbackEl("span", "cover-ph", "No cover"));
     else if (kind === "cand")
         img.replaceWith(fallbackEl("span", "cand-noimg", "📕"));
+    else if (kind === "rec")
+        img.replaceWith(fallbackEl("div", "rec-cover rec-cover-ph", "📖"));
 }
 document.addEventListener("error", (e) => {
     if (e.target instanceof HTMLImageElement && e.target.dataset.fallback)
@@ -5276,7 +5279,7 @@ function recCardHTML(r) {
     const up = r.up || 0, down = r.down || 0, mine = r.myVote || 0;
     const coverUrl = safeCoverUrl(r.cover_url);
     const cover = coverUrl
-        ? `<img class="rec-cover" src="${esc(coverUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" />`
+        ? `<img class="rec-cover" src="${esc(coverUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-fallback="rec" />`
         : `<div class="rec-cover rec-cover-ph">📖</div>`;
     const worth = (up + down) ? Math.round((up / (up + down)) * 100) : 0;
     const verdict = (up + down) >= 2 ? `<span class="rec-verdict ${worth >= 60 ? "good" : worth <= 40 ? "meh" : ""}">${worth}% say worth reading</span>` : "";
@@ -8613,6 +8616,6 @@ export const BookshelfAPI = {
 };
 window.BookshelfAPI = BookshelfAPI; // kept on window for console + backwards-compat
 // Pure(ish) helpers exposed for the no-build test harness (tests.html).
-window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, discoverQueries, discoverPicks, discoverTitleKey, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, shelfVerdict, seriesMatches, parseSeriesString, derived, Spines, loadShelfie, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, holdMovedTooFar, sameAccount, tokenExpired, looksLikeLapsedSession, coverHTML };
+window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, discoverQueries, discoverPicks, discoverTitleKey, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, shelfVerdict, seriesMatches, parseSeriesString, derived, Spines, loadShelfie, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, holdMovedTooFar, sameAccount, tokenExpired, looksLikeLapsedSession, coverHTML, recCardHTML };
 document.addEventListener("DOMContentLoaded", init);
 // The reader used to wire up here too; it now loads on first use (see loadReader).
