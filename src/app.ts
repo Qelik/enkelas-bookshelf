@@ -60,7 +60,7 @@ const SIGNEDOUT_KEY = "enkelas-bookshelf-signedout";
 // changes the account didn't — the undo for picking the wrong side.
 const REPLACED_KEY = "enkelas-bookshelf-replaced";
 const SCHEMA_VERSION = 1;
-const APP_VERSION = "2026.12.14"; // bump alongside the sw.js CACHE version on each release
+const APP_VERSION = "2026.12.14b"; // bump alongside the sw.js CACHE version on each release
 const DAY = 86400000;
 // URL of the Cloudflare sync worker. Empty = no accounts/sync (app stays fully local).
 // Set after deploy; a per-device override can be set via localStorage "enkelas-sync-api".
@@ -870,6 +870,9 @@ async function logout() {
   // would call it one the moment books were added here again.
   try { localStorage.removeItem(LASTSYNC_KEY); } catch (e: any) { /* ignore */ }
   try { localStorage.removeItem(STORAGE_KEY); } catch (e: any) { /* ignore */ }
+  // What she waved away says something about her taste; it goes with her too.
+  try { localStorage.removeItem(DISCOVER_DISMISSED_KEY); localStorage.removeItem(DISCOVER_CACHE_KEY); } catch (e: any) { /* ignore */ }
+  discoverCache = null; lastDiscoverPicks = [];
   state = loadState(); // fresh, empty shelf
   invalidateDerived();
   fileHandle = null;
@@ -1957,65 +1960,105 @@ function renderReading() {
 // Scores every want-list book against the reader's own history (ratings,
 // genres, authors, series position, DNFs, ownership, expectations, TBR age).
 // Nothing leaves the device; with too little history it stays quiet.
-function readNextPicks(books?: Book[]) {
-  const src = books || state.books;
+//
+// The taste half of that — what the reader's finished and abandoned books say
+// about genres and authors — is its own step, because the catalogue
+// suggestions below ("You might also like") ask the same question of books
+// that aren't on any shelf yet.
+type GenreTaste = { sum: number; n: number; label: string };
+type AuthorTaste = { sum: number; n: number; dnf: number; name: string; best: Book | null };
+interface ReaderTaste {
+  finished: Book[];
+  dnf: Book[];
+  genre: Record<string, GenreTaste>; // lowercased tag
+  author: Record<string, AuthorTaste>; // authorKey(author)
+  seriesDone: Record<string, number>; // furthest finished installment per series
+  dnfSeries: Set<string>;
+}
+// Comparable author name in any script. normName keeps only a-z and digits,
+// which turns "Фёдор Достоевский" or "村上春樹" into an empty key, so their
+// books would carry no author signal at all.
+function authorKey(name: unknown) {
+  return String(name || "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+// Taste weights: loved = +2 … hated = -2; an unrated finish is a mild +.
+function tasteOf(b: Book) { return b.rating ? Number(b.rating) - 3 : 0.5; }
+function readerTaste(src: Book[]): ReaderTaste {
   const finished = src.filter((b) => b.status === "finished");
   const dnf = src.filter((b) => b.status === "dnf");
-  const want = src.filter((b) => b.status === "want");
-  if (want.length < 2 || finished.length < 2) return [];
-
-  // Taste weights: loved = +2 … hated = -2; an unrated finish is a mild +.
-  const tasteOf = (b: Book) => (b.rating ? Number(b.rating) - 3 : 0.5);
-  const genre: Record<string, { sum: number; n: number }> = {}; // tag -> {sum, n}
-  const author: Record<string, { sum: number; n: number; dnf: number }> = {}; // author -> {sum, n, dnf}
+  const genre: Record<string, GenreTaste> = {};
+  const author: Record<string, AuthorTaste> = {};
+  const genreOf = (t: string) => { const k = t.toLowerCase(); return genre[k] = genre[k] || { sum: 0, n: 0, label: t }; };
+  const authorOf = (name: string) => {
+    const k = authorKey(name);
+    return k ? (author[k] = author[k] || { sum: 0, n: 0, dnf: 0, name: name.trim(), best: null }) : null;
+  };
   finished.forEach((b) => {
     const w = tasteOf(b);
-    (b.tags || []).forEach((t) => { const k = t.toLowerCase(); const e = genre[k] = genre[k] || { sum: 0, n: 0 }; e.sum += w; e.n++; });
-    const ak = (b.author || "").trim().toLowerCase();
-    if (ak) { const e = author[ak] = author[ak] || { sum: 0, n: 0, dnf: 0 }; e.sum += w; e.n++; }
-  });
-  dnf.forEach((b) => {
-    (b.tags || []).forEach((t) => { const k = t.toLowerCase(); const e = genre[k] = genre[k] || { sum: 0, n: 0 }; e.sum -= 1; e.n++; });
-    const ak = (b.author || "").trim().toLowerCase();
-    if (ak) { const e = author[ak] = author[ak] || { sum: 0, n: 0, dnf: 0 }; e.dnf++; }
-  });
-  // Furthest finished installment per series, for continuation boosts.
-  const seriesDone: Record<string, number> = {};
-  src.forEach((b) => {
-    if (b.status === "finished" && b.seriesName) {
-      const k = b.seriesName.toLowerCase();
-      seriesDone[k] = Math.max(seriesDone[k] || 0, b.seriesNumber != null ? Number(b.seriesNumber) : 0.5);
+    (b.tags || []).forEach((t) => { const e = genreOf(t); e.sum += w; e.n++; });
+    const e = authorOf(b.author || "");
+    if (e) {
+      e.sum += w; e.n++;
+      if (b.rating && (!e.best || Number(b.rating) > Number(e.best.rating))) e.best = b;
     }
   });
+  dnf.forEach((b) => {
+    (b.tags || []).forEach((t) => { const e = genreOf(t); e.sum -= 1; e.n++; });
+    const e = authorOf(b.author || "");
+    if (e) e.dnf++;
+  });
+  const seriesDone: Record<string, number> = {};
+  finished.forEach((b) => {
+    if (!b.seriesName) return;
+    const k = b.seriesName.toLowerCase();
+    seriesDone[k] = Math.max(seriesDone[k] || 0, b.seriesNumber != null ? Number(b.seriesNumber) : 0.5);
+  });
   const dnfSeries = new Set(dnf.filter((b) => b.seriesName).map((b) => b.seriesName.toLowerCase()));
+  return { finished, dnf, genre, author, seriesDone, dnfSeries };
+}
+// Average taste for a tag, scaled by how many books it rests on, so one 5★
+// book can't make a whole genre a favourite. null = the reader has no history with it.
+function genreAffinity(p: ReaderTaste, tag: string) {
+  const e = p.genre[tag.toLowerCase()];
+  return e && e.n ? (e.sum / e.n) * Math.min(1, e.n / 3) : null;
+}
+// The same for an author, minus a penalty per book of theirs abandoned.
+function authorAffinity(p: ReaderTaste, name: string) {
+  const e = p.author[authorKey(name)];
+  return e ? (e.n ? e.sum / e.n : 0) * Math.min(1, e.n / 2) - e.dnf * 1.5 : null;
+}
+
+function readNextPicks(books?: Book[]) {
+  const src = books || state.books;
+  const p = readerTaste(src);
+  const want = src.filter((b) => b.status === "want");
+  if (want.length < 2 || p.finished.length < 2) return [];
 
   const now = Date.now();
   const picks = want.map((b) => {
     let score = 0; const why = [];
-    // Genres: confidence-scaled average taste per tag (one 5★ book shouldn't dominate).
+    // Genres: confidence-scaled average taste per tag.
     let bestTag = null, bestTagScore = 0;
     (b.tags || []).forEach((t) => {
-      const e = genre[t.toLowerCase()];
-      if (!e || !e.n) return;
-      const s = (e.sum / e.n) * Math.min(1, e.n / 3);
+      const s = genreAffinity(p, t);
+      if (s == null) return;
       score += s * 2;
       if (s > bestTagScore) { bestTag = t; bestTagScore = s; }
     });
     if (bestTag && bestTagScore >= 0.3) why.push(`you rate ${bestTag} highly`);
     // Author: your average with them, minus a penalty per DNF of theirs.
-    const ae = author[(b.author || "").trim().toLowerCase()];
-    if (ae) {
-      const s = (ae.n ? ae.sum / ae.n : 0) * Math.min(1, ae.n / 2) - ae.dnf * 1.5;
+    const s = authorAffinity(p, b.author || "");
+    if (s != null) {
       score += s * 3;
       if (s >= 0.5) why.push(`more from ${b.author}`);
     }
     // Series: the very next installment is the strongest signal there is.
     if (b.seriesName) {
       const k = b.seriesName.toLowerCase();
-      const done = seriesDone[k] || 0;
+      const done = p.seriesDone[k] || 0;
       if (done && b.seriesNumber != null && Number(b.seriesNumber) === Math.floor(done) + 1) { score += 4; why.push(`next in ${b.seriesName}`); }
       else if (done) { score += 0.5; }
-      if (dnfSeries.has(k)) score -= 2;
+      if (p.dnfSeries.has(k)) score -= 2;
     }
     if (b.owned) { score += 1.5; why.push("already on your shelf"); }
     if (b.expectation) { score += Number(b.expectation) - 3; if (Number(b.expectation) >= 4) why.push("you had high hopes for it"); }
@@ -2034,21 +2077,287 @@ function renderReadNext() {
   if (!picks.length) { box.innerHTML = ""; return; }
   box.innerHTML = `<div class="read-next">
       <h3 class="rn-title">✨ Read next? <span class="muted rn-sub">picked from your list, just for you — nothing leaves this device</span></h3>
-      <div class="rn-row">${picks.map(({ book: b, why }) => `
-        <div class="rn-card" data-id="${b.id}">
-          ${coverHTML(b)}
-          <div class="rn-meta">
-            <strong class="rn-book">${esc(b.title)}</strong>
-            <span class="muted">${esc(b.author) || "Unknown author"}</span>
-            <div class="rn-why">${why.slice(0, 3).map((w) => `<span class="rn-chip">${esc(w)}</span>`).join("")}</div>
-            <button class="mini primary" data-action="start" data-id="${b.id}">▶ Start reading</button>
+      <div class="sugg-row">${picks.map(({ book: b, why }) => `
+        <article class="sugg-card" data-id="${b.id}">
+          <div class="sugg-stage">${coverHTML(b)}</div>
+          <div class="sugg-body">
+            <button type="button" class="sugg-title sugg-open" data-action="detail" data-id="${b.id}">${esc(b.title)}</button>
+            <span class="sugg-author">${esc(b.author) || "Unknown author"}</span>
+            ${suggReasonsHTML(why)}
+            <button class="sugg-cta" data-action="start" data-id="${b.id}">▶ Start reading</button>
           </div>
-        </div>`).join("")}</div>
+        </article>`).join("")}</div>
     </div>`;
+}
+// The strongest reason leads as a sentence; up to two more follow as a quiet
+// line. Picks build their reasons in scoring order, not in order of how
+// persuasive they are, so rank them here.
+const REASON_ORDER = [/^next in /, /^because you loved |^more from /, /^already on your shelf/, /^you had high hopes/, /^you rate /, /^★/, /months on your list/];
+function reasonRank(w: string) { const i = REASON_ORDER.findIndex((r) => r.test(w)); return i < 0 ? REASON_ORDER.length : i; }
+function suggReasonsHTML(why: string[]) {
+  const ranked = why.slice().sort((a, b) => reasonRank(a) - reasonRank(b));
+  if (!ranked.length) return "";
+  const lead = ranked[0].charAt(0).toUpperCase() + ranked[0].slice(1);
+  const rest = ranked.slice(1, 3);
+  return `<p class="sugg-why">${esc(lead)}</p>` + (rest.length ? `<p class="sugg-more">${rest.map(esc).join(" · ")}</p>` : "");
+}
+
+// ---- "You might also like" — Read next, reaching past the TBR -------------
+// The same taste profile, asked of Open Library instead of the want list: the
+// reader's best-loved authors and genres become catalogue searches, and what
+// comes back is scored much like a TBR book, minus anything already on a shelf
+// (in any status) and anything she has waved away. Only an author's name or a
+// genre word is sent — never the shelf — and only while the Want tab is open.
+interface DiscoverQuery { kind: "author" | "subject"; value: string }
+interface DiscoverPick { doc: OLDoc; key: string; score: number; why: string[] }
+const DISCOVER_CACHE_KEY = "enkelas-bookshelf-discover";
+const DISCOVER_DISMISSED_KEY = "enkelas-bookshelf-discover-dismissed";
+const DISCOVER_TTL = 3 * 24 * 3600 * 1000; // a catalogue's "best rated" barely moves
+const DISCOVER_RETRY_MS = 10 * 60 * 1000; // after a failed fetch, don't retry on every render
+const DISCOVER_FIELDS = "key,title,author_name,cover_i,first_publish_year,number_of_pages_median,isbn,subject,edition_count,ratings_average,ratings_count";
+
+// Which searches the reader's history earns: up to three authors and three
+// genres she has rated well. With fewer than two finished books, none.
+function discoverQueries(books: Book[]): DiscoverQuery[] {
+  const p = readerTaste(books);
+  if (p.finished.length < 2) return [];
+  const authors = Object.keys(p.author)
+    .map((k) => ({ name: p.author[k].name, s: authorAffinity(p, p.author[k].name) || 0 }))
+    .filter((a) => a.s >= 0.5).sort((a, b) => b.s - a.s).slice(0, 3);
+  // "Fiction" is a fine tag but a useless search: it's half the catalogue.
+  const genres = Object.keys(p.genre)
+    .filter((k) => !/^(fiction|general|literature|novels?|books?|stories)$/.test(k))
+    .map((k) => ({ tag: p.genre[k].label, s: genreAffinity(p, k) || 0 }))
+    .filter((g) => g.s >= 0.3).sort((a, b) => b.s - a.s).slice(0, 3);
+  return authors.map((a): DiscoverQuery => ({ kind: "author", value: a.name }))
+    .concat(genres.map((g): DiscoverQuery => ({ kind: "subject", value: g.tag.toLowerCase() })));
+}
+// The reader's language picks which edition's cover comes back, so a result
+// fetched for one language mustn't serve another.
+function discoverLang() { return String(navigator.language || "en").slice(0, 2).toLowerCase(); }
+function discoverQueryKey(q: DiscoverQuery) { return q.kind + ":" + q.value.toLowerCase() + "@" + discoverLang(); }
+// One id per catalogue book: the work key, or title+author for the odd row without one.
+function discoverKey(doc: OLDoc) { return doc.key || discoverTitleKey(doc); }
+// The same book by name: Open Library sometimes lists one book as two works.
+function discoverTitleKey(doc: OLDoc) { return "t:" + compareTitle(doc.title) + "|" + authorKey((doc.author_name || [])[0]); }
+// Is this catalogue row a book already on the shelf? Same title (ignoring
+// series suffixes and subtitles) by an agreeing author, or any shared ISBN.
+function shelfHasDoc(books: Book[]) {
+  const byTitle: Record<string, string[]> = {};
+  const isbns = new Set<string>();
+  books.forEach((b) => {
+    const t = compareTitle(b.title);
+    if (t) (byTitle[t] = byTitle[t] || []).push(b.author || "");
+    const i = canonicalISBN(b.isbn);
+    if (i.length >= 10) isbns.add(i);
+  });
+  return (doc: OLDoc) => {
+    const authors = byTitle[compareTitle(doc.title)];
+    if (authors && authors.some((a) => !a || !(doc.author_name || []).length || authorMatches(a, doc.author_name))) return true;
+    return (doc.isbn || []).some((i) => isbns.has(canonicalISBN(i)));
+  };
+}
+
+// Pure: score a pool of catalogue results against the reader's history. Each
+// pool entry carries the search that found it, so a genre search counts as a
+// genre match even when the catalogue's own subject list words it differently.
+function discoverPicks(books: Book[], pool: { query: DiscoverQuery; docs: OLDoc[] }[], dismissed?: string[], limit?: number): DiscoverPick[] {
+  const p = readerTaste(books);
+  if (p.finished.length < 2) return [];
+  const onShelf = shelfHasDoc(books);
+  const hidden = new Set(dismissed || []);
+  const seen = new Set<string>();
+  const scored: DiscoverPick[] = [];
+  pool.forEach(({ query, docs }) => (docs || []).forEach((doc) => {
+    if (!doc || !doc.title) return;
+    const key = discoverKey(doc);
+    // The same book turns up under its author AND its genre; and the catalogue
+    // sometimes lists one book as two works, so dedupe on the title too.
+    const titleKey = discoverTitleKey(doc);
+    if (seen.has(key) || seen.has(titleKey) || hidden.has(key) || hidden.has(titleKey) || onShelf(doc)) return;
+    seen.add(key); seen.add(titleKey);
+
+    let score = 0; const why: string[] = [];
+    // Author: the strongest signal. Someone she's abandoned and never loved is out.
+    // Three or more names is an anthology, where one story by a favourite
+    // doesn't make it "more from" her.
+    const authors = doc.author_name || [];
+    const name = authors.length <= 2 ? authors.find((n) => authorAffinity(p, n) != null) : undefined;
+    if (name) {
+      const a = p.author[authorKey(name)];
+      const s = authorAffinity(p, name)!;
+      if (a.dnf && s <= 0) return;
+      score += s * 3;
+      if (s >= 0.5) why.push(a.best && Number(a.best.rating) >= 4 ? `because you loved ${bareTitleOf(a.best.title)}` : `more from ${a.name}`);
+    }
+    // Genres: the reader's tags against the catalogue's subjects. Only the best
+    // three count toward the score — Open Library lists dozens per book — but
+    // a genre she drops books in always counts against it.
+    const subjects = new Set((doc.subject || []).map((x) => String(x).toLowerCase().trim()));
+    if (query.kind === "subject") subjects.add(query.value.toLowerCase());
+    const matches = Object.keys(p.genre).filter((t) => subjects.has(t))
+      .map((t) => ({ label: p.genre[t].label, s: genreAffinity(p, t) || 0 })).sort((a, b) => b.s - a.s);
+    const liked = matches.filter((m) => m.s > 0).slice(0, 3);
+    score += liked.reduce((sum, m) => sum + m.s, 0) * 2 + matches.filter((m) => m.s < 0).reduce((sum, m) => sum + m.s, 0) * 2;
+    if (liked.length && liked[0].s >= 0.3) why.push(`you rate ${liked[0].label} highly`);
+    // What other readers think, trusted only once enough of them have rated it.
+    const rc = Number(doc.ratings_count) || 0, ra = Number(doc.ratings_average) || 0;
+    if (rc >= 5 && ra) {
+      score += (ra - 3.5) * Math.min(1, rc / 50);
+      if (ra >= 4 && rc >= 20) why.push(`★ ${ra.toFixed(1)} · ${rc} ratings`);
+    }
+    // Lots of editions = a book that has lasted; a small nudge, capped.
+    score += Math.min(1, Math.log10((Number(doc.edition_count) || 0) + 1) * 0.4);
+    scored.push({ doc, key, score: Math.round(score * 100) / 100, why });
+  }));
+  scored.sort((a, b) => b.score - a.score);
+  // At most two per author, or one loved author fills the whole row.
+  const perAuthor: Record<string, number> = {};
+  return scored.filter((s) => {
+    if (s.score <= 0.5) return false;
+    const a = authorKey((s.doc.author_name || [])[0]);
+    perAuthor[a] = (perAuthor[a] || 0) + 1;
+    return perAuthor[a] <= 2;
+  }).slice(0, limit || 4);
+}
+
+// Catalogue results, kept per search for DISCOVER_TTL. Slimmed before saving:
+// a popular book lists hundreds of ISBNs and subjects, and this shares
+// localStorage with the shelf itself.
+type DiscoverCache = Record<string, { at: number; docs: OLDoc[] }>;
+let discoverCache: DiscoverCache | null = null;
+let discoverBusy = false, discoverRetryAfter = 0;
+let lastDiscoverPicks: DiscoverPick[] = [];
+function loadDiscoverCache(): DiscoverCache {
+  if (!discoverCache) {
+    try { discoverCache = JSON.parse(localStorage.getItem(DISCOVER_CACHE_KEY) || "null") || {}; } catch (e: any) { discoverCache = {}; }
+  }
+  return discoverCache!;
+}
+function saveDiscoverCache(c: DiscoverCache) {
+  const keep: DiscoverCache = {};
+  Object.keys(c).sort((a, b) => c[b].at - c[a].at).slice(0, 12).forEach((k) => { keep[k] = c[k]; });
+  discoverCache = keep;
+  try { localStorage.setItem(DISCOVER_CACHE_KEY, JSON.stringify(keep)); } catch (e: any) { /* full — the in-memory copy still serves this visit */ }
+}
+function loadDiscoverDismissed(): string[] {
+  try { const v = JSON.parse(localStorage.getItem(DISCOVER_DISMISSED_KEY) || "[]"); return Array.isArray(v) ? v.map(String) : []; } catch (e: any) { return []; }
+}
+function slimDoc(d: OLDoc): OLDoc {
+  return {
+    key: d.key, title: d.title, author_name: (d.author_name || []).slice(0, 3), cover_i: d.cover_i,
+    first_publish_year: d.first_publish_year, number_of_pages_median: d.number_of_pages_median,
+    isbn: (d.isbn || []).slice(0, 40), subject: (d.subject || []).slice(0, 40),
+    edition_count: d.edition_count, ratings_average: d.ratings_average, ratings_count: d.ratings_count,
+  };
+}
+async function fetchDiscoverDocs(q: DiscoverQuery): Promise<OLDoc[]> {
+  // `editions.*` asks for each work's best-matching edition in the reader's
+  // language: the work-level cover is whichever edition the catalogue picked,
+  // often a translation's.
+  const params = new URLSearchParams({ sort: "rating", limit: "30", lang: discoverLang(), fields: DISCOVER_FIELDS + ",editions,editions.cover_i" });
+  params.set(q.kind, q.value);
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 10000);
+  try {
+    const res = await fetch("https://openlibrary.org/search.json?" + params.toString(), { signal: ctl.signal });
+    if (!res.ok) throw new Error("Search failed");
+    const data = await res.json();
+    // A row with neither a cover nor an ISBN is usually a stub, not a book.
+    type WithEdition = OLDoc & { editions?: { docs?: { cover_i?: number }[] } };
+    return (data.docs || []).filter((d: OLDoc) => d.title && (d.cover_i || (d.isbn && d.isbn.length))).map((d: WithEdition) => {
+      const ed = d.editions && d.editions.docs && d.editions.docs[0];
+      return slimDoc(ed && ed.cover_i ? Object.assign({}, d, { cover_i: ed.cover_i }) : d);
+    });
+  } finally { clearTimeout(timer); }
+}
+// Fetch whichever searches are missing or stale, one at a time, then redraw
+// the row if she's still looking at it.
+async function refreshDiscover(queries: DiscoverQuery[]) {
+  if (discoverBusy || navigator.onLine === false || Date.now() < discoverRetryAfter) return;
+  const cache = loadDiscoverCache();
+  const stale = queries.filter((q) => { const c = cache[discoverQueryKey(q)]; return !c || Date.now() - c.at > DISCOVER_TTL; });
+  if (!stale.length) return;
+  discoverBusy = true;
+  let changed = false, failed = false;
+  try {
+    for (const q of stale) {
+      try { cache[discoverQueryKey(q)] = { at: Date.now(), docs: await fetchDiscoverDocs(q) }; changed = true; }
+      catch (e: any) { failed = true; /* offline or an Open Library hiccup */ }
+      await sleep(300);
+    }
+  } finally { discoverBusy = false; }
+  if (failed) discoverRetryAfter = Date.now() + DISCOVER_RETRY_MS;
+  if (changed) saveDiscoverCache(cache);
+  if (activeView === "want") renderDiscover();
+}
+function renderDiscover() {
+  const box = $("#discover");
+  if (!box) return;
+  const queries = discoverQueries(state.books);
+  if (!queries.length) { box.innerHTML = ""; lastDiscoverPicks = []; return; }
+  refreshDiscover(queries); // sets discoverBusy before its first await
+  const cache = loadDiscoverCache();
+  const pool = queries.map((q) => ({ query: q, docs: (cache[discoverQueryKey(q)] || { docs: [] }).docs }));
+  const picks = lastDiscoverPicks = discoverPicks(state.books, pool, loadDiscoverDismissed());
+  const head = `<h3 class="rn-title">🔭 You might also like <span class="muted rn-sub">not on your list yet — found on Open Library from the books you've finished</span></h3>`;
+  if (!picks.length) {
+    box.innerHTML = discoverBusy ? `<div class="read-next discover">${head}<p class="muted sugg-loading">Looking through the catalogue…</p></div>` : "";
+    return;
+  }
+  box.innerHTML = `<div class="read-next discover">${head}
+      <div class="sugg-row">${picks.map(({ doc: d, key, why }) => {
+        const title = d.title || "";
+        const author = (d.author_name || [])[0] || "";
+        const cover = coverHTML({ title, coverUrl: d.cover_i ? coverFromId(d.cover_i, "M") : "" } as Book);
+        const link = /^\/works\/OL\d+W$/.test(d.key || "")
+          ? `<a class="sugg-title" href="https://openlibrary.org${d.key}" target="_blank" rel="noopener" title="See it on Open Library">${esc(title)}</a>`
+          : `<strong class="sugg-title">${esc(title)}</strong>`;
+        return `
+        <article class="sugg-card sugg-ext">
+          <div class="sugg-stage">
+            ${cover}
+            <button class="sugg-hide" data-discover-hide="${esc(key)}" title="Not for me — don't suggest it again" aria-label="Not for me: ${esc(title)}">✕</button>
+          </div>
+          <div class="sugg-body">
+            ${link}
+            <span class="sugg-author">${esc(author) || "Unknown author"}${d.first_publish_year ? `<span class="sugg-year"> · ${d.first_publish_year}</span>` : ""}</span>
+            ${suggReasonsHTML(why)}
+            <button class="sugg-cta" data-discover-add="${esc(key)}" aria-label="Add ${esc(title)} to Want to Read">＋ Want to read</button>
+          </div>
+        </article>`;
+      }).join("")}</div>
+    </div>`;
+}
+// Onto the want list, filled from the catalogue row. The ISBN is left out on
+// purpose: the row's first one is an arbitrary edition, often another language.
+function addDiscovered(key: string) {
+  const pick = lastDiscoverPicks.find((p) => p.key === key);
+  if (!pick) return;
+  const d = pick.doc;
+  const book = normalize({ books: [{
+    title: d.title, author: (d.author_name || [])[0] || "", totalPages: d.number_of_pages_median || 0,
+    coverUrl: d.cover_i ? coverFromId(d.cover_i) : "", tags: cleanSubjects(d.subject || []),
+    publishedYear: d.first_publish_year || null, status: "want", addedAt: new Date().toISOString(),
+  }] }).books[0];
+  state.books.push(book);
+  commit();
+  toast("📚", "Added to Want to Read", book.title);
+}
+// Remembers the book by name as well as by work id, so a duplicate listing of
+// the same book doesn't bring it straight back.
+function dismissDiscovered(key: string) {
+  const pick = lastDiscoverPicks.find((p) => p.key === key);
+  const keys = pick ? [key, discoverTitleKey(pick.doc)] : [key];
+  const list = loadDiscoverDismissed().filter((k) => keys.indexOf(k) < 0);
+  list.push(...keys);
+  try { localStorage.setItem(DISCOVER_DISMISSED_KEY, JSON.stringify(list.slice(-300))); } catch (e: any) { /* ignore */ }
+  renderDiscover();
 }
 
 function renderWant() {
   renderReadNext();
+  renderDiscover();
   const all = state.books.filter((b) => b.status === "want");
   const list = all.filter((b) => bookMatches(b, wantQuery)).sort((a, b) => new Date(b.addedAt).getTime() - new Date(a.addedAt).getTime());
   const empty = $("#want-empty");
@@ -4308,7 +4617,8 @@ function cleanSubjects(subjects: string[]) {
     const key = s.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    const titled = s.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
+    // Capitalise after a space or hyphen only: \b also fires after an apostrophe ("Children'S").
+    const titled = s.toLowerCase().replace(/(^|[\s-])\w/g, (c) => c.toUpperCase());
     (GENRE.test(s) ? hits : rest).push(titled);
   }
   // Genre-looking terms first; only fall back to other subjects if we found
@@ -6204,8 +6514,12 @@ function onMainClick(e: MouseEvent) {
   }
   const addBtn = (e.target as HTMLElement).closest<HTMLElement>("[data-add]");
   if (addBtn) { openBookModal({ status: addBtn.dataset.add as BookStatus }); return; }
+  const dcAdd = (e.target as HTMLElement).closest<HTMLElement>("[data-discover-add]");
+  if (dcAdd) { addDiscovered(dcAdd.dataset.discoverAdd!); return; }
+  const dcHide = (e.target as HTMLElement).closest<HTMLElement>("[data-discover-hide]");
+  if (dcHide) { dismissDiscovered(dcHide.dataset.discoverHide!); return; }
   // Tapping anywhere else on a book card (or a Read-next pick) opens its detail page.
-  const card = (e.target as HTMLElement).closest<HTMLElement>(".book-card[data-id], .rn-card[data-id]");
+  const card = (e.target as HTMLElement).closest<HTMLElement>(".book-card[data-id], .sugg-card[data-id]");
   if (card && !(e.target as HTMLElement).closest<HTMLElement>("button, a, input, select, textarea, details, summary, label")) {
     const book = state.books.find((b) => b.id === card.dataset.id);
     if (book) openBookPage(book);
@@ -6735,7 +7049,7 @@ export const BookshelfAPI = {
 window.BookshelfAPI = BookshelfAPI; // kept on window for console + backwards-compat
 
 // Pure(ish) helpers exposed for the no-build test harness (tests.html).
-window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, shelfVerdict, seriesMatches, parseSeriesString, derived, Spines, loadShelfie, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, holdMovedTooFar, sameAccount, tokenExpired, looksLikeLapsedSession };
+window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, discoverQueries, discoverPicks, discoverTitleKey, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, shelfVerdict, seriesMatches, parseSeriesString, derived, Spines, loadShelfie, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, holdMovedTooFar, sameAccount, tokenExpired, looksLikeLapsedSession };
 
 document.addEventListener("DOMContentLoaded", init);
 // The reader used to wire up here too; it now loads on first use (see loadReader).

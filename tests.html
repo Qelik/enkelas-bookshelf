@@ -204,6 +204,7 @@
         assert(out.indexOf("Nyt Bestseller") === -1, "junk removed");
         assert(out.length <= 5, "capped at 5");
         assert(out.indexOf("Fantasy") !== -1, "genre kept");
+        assert(T.cleanSubjects(["children's stories"])[0] === "Children's Stories", "no capital after an apostrophe");
       });
 
       // --- parseList ---------------------------------------------------------
@@ -243,6 +244,93 @@
       });
       test("readNextPicks: stays quiet without enough history", function () {
         eq(T.readNextPicks([rnBook({ status: "want" }), rnBook({ status: "want" })]), [], "no finished books → no picks");
+      });
+
+      // --- discoverQueries / discoverPicks (catalogue suggestions) -------------
+      function olDoc(over) {
+        var d = { key: "/works/OL" + Math.floor(Math.random() * 1e9) + "W", title: "t", author_name: ["Nobody"], subject: [], edition_count: 1 };
+        for (var k in over) d[k] = over[k];
+        return d;
+      }
+      var lovedShelf = [
+        rnBook({ title: "A Wizard of Earthsea", author: "Ursula K. Le Guin", rating: 5, tags: ["Fantasy"] }),
+        rnBook({ title: "The Lathe of Heaven", author: "Ursula K. Le Guin", rating: 4, tags: ["Science Fiction"] }),
+        rnBook({ title: "Mistborn", author: "Brandon Sanderson", rating: 4.5, tags: ["Fantasy"] }),
+        rnBook({ title: "It", author: "Stephen King", status: "dnf", tags: ["Horror"] }),
+        rnBook({ title: "Dune (Dune, #1)", author: "Frank Herbert", status: "want", tags: ["Science Fiction"] }),
+      ];
+      test("discoverQueries: searches the loved authors and genres, not the abandoned ones", function () {
+        var qs = T.discoverQueries(lovedShelf).map(function (q) { return q.kind + ":" + q.value; });
+        assert(qs.indexOf("author:Ursula K. Le Guin") !== -1, "loved author searched (got " + qs.join(", ") + ")");
+        assert(qs.indexOf("subject:fantasy") !== -1, "loved genre searched");
+        assert(!qs.some(function (q) { return /king|horror/i.test(q); }), "DNF'd author/genre never searched");
+        eq(T.discoverQueries([rnBook({ rating: 5, author: "X" })]), [], "one finished book → no searches");
+        var generic = T.discoverQueries([rnBook({ rating: 5, tags: ["Fiction"] }), rnBook({ rating: 5, tags: ["Fiction"] })]);
+        assert(!generic.some(function (q) { return q.value === "fiction"; }), "a catch-all tag isn't worth a search");
+      });
+      test("discoverPicks: never suggests a book already on a shelf, in any status", function () {
+        var pool = [{ query: { kind: "subject", value: "science fiction" }, docs: [
+          olDoc({ title: "Dune", author_name: ["Frank Herbert"] }),                 // on the want list as "Dune (Dune, #1)"
+          olDoc({ title: "A Wizard of Earthsea", author_name: ["Ursula K. Le Guin"] }), // finished
+          olDoc({ title: "Dune", author_name: ["Someone Else"], subject: ["science fiction"] }), // same title, other author: a different book
+        ] }];
+        var titles = T.discoverPicks(lovedShelf, pool).map(function (p) { return p.doc.title + "|" + p.doc.author_name[0]; });
+        assert(titles.indexOf("Dune|Frank Herbert") === -1, "want-list book excluded despite the series suffix");
+        assert(titles.indexOf("A Wizard of Earthsea|Ursula K. Le Guin") === -1, "finished book excluded");
+        assert(titles.indexOf("Dune|Someone Else") !== -1, "a same-titled book by someone else is still offered");
+      });
+      test("discoverPicks: a loved author's unread book leads, and says why", function () {
+        var pool = [
+          { query: { kind: "author", value: "Ursula K. Le Guin" }, docs: [olDoc({ title: "The Dispossessed", author_name: ["Ursula K. Le Guin"], subject: ["Science fiction"] })] },
+          { query: { kind: "subject", value: "fantasy" }, docs: [olDoc({ title: "Cold Fantasy", author_name: ["Unknown Writer"], subject: ["Fantasy"] })] },
+        ];
+        var picks = T.discoverPicks(lovedShelf, pool);
+        assert(picks.length >= 1 && picks[0].doc.title === "The Dispossessed", "loved author first (got " + (picks[0] && picks[0].doc.title) + ")");
+        assert(picks[0].why.join(" ").indexOf("A Wizard of Earthsea") !== -1, "names the book she loved (got " + picks[0].why.join(" / ") + ")");
+      });
+      test("discoverPicks: drops dismissed books and an abandoned author's", function () {
+        var dismissed = olDoc({ title: "Elantris", author_name: ["Brandon Sanderson"], subject: ["Fantasy"] });
+        var pool = [{ query: { kind: "subject", value: "fantasy" }, docs: [
+          dismissed,
+          olDoc({ title: "The Shining", author_name: ["Stephen King"], subject: ["Fantasy"] }),
+          olDoc({ title: "Warbreaker", author_name: ["Brandon Sanderson"], subject: ["Fantasy"] }),
+        ] }];
+        var titles = T.discoverPicks(lovedShelf, pool, [dismissed.key]).map(function (p) { return p.doc.title; });
+        assert(titles.indexOf("Elantris") === -1, "dismissed book hidden");
+        assert(titles.indexOf("The Shining") === -1, "DNF'd author with no love hidden");
+        assert(titles.indexOf("Warbreaker") !== -1, "the rest still offered");
+      });
+      test("discoverPicks: an anthology isn't 'more from' a favourite who wrote one story", function () {
+        var pool = [{ query: { kind: "author", value: "Ursula K. Le Guin" }, docs: [
+          olDoc({ title: "Epic", author_name: ["An Editor", "Ursula K. Le Guin", "Someone Else"], subject: ["Fantasy"] }),
+        ] }];
+        var picks = T.discoverPicks(lovedShelf, pool);
+        assert(!picks.some(function (p) { return p.why.join(" ").indexOf("Earthsea") !== -1; }), "no author reason for an anthology");
+      });
+      test("author taste works for names in any script", function () {
+        var books = [
+          rnBook({ title: "Бесы", author: "Фёдор Достоевский", rating: 5 }),
+          rnBook({ title: "Идиот", author: "Фёдор Достоевский", rating: 5 }),
+          rnBook({ title: "Братья Карамазовы", author: "Фёдор Достоевский", status: "want" }),
+          rnBook({ title: "Cold", author: "Someone", status: "want" }),
+        ];
+        var picks = T.readNextPicks(books);
+        assert(picks.length && picks[0].book.author === "Фёдор Достоевский", "his unread book leads");
+        assert(picks[0].why.join(" ").indexOf("more from") !== -1, "with the author reason (got " + (picks[0] && picks[0].why.join(" / ")) + ")");
+        var qs = T.discoverQueries(books).map(function (q) { return q.kind + ":" + q.value; });
+        assert(qs.indexOf("author:Фёдор Достоевский") !== -1, "and he's searched (got " + qs.join(", ") + ")");
+      });
+      test("discoverPicks: a hidden book stays hidden under another work id", function () {
+        var first = olDoc({ title: "Warbreaker", author_name: ["Brandon Sanderson"], subject: ["Fantasy"] });
+        var dupe = olDoc({ title: "Warbreaker", author_name: ["Brandon Sanderson"], subject: ["Fantasy"] });
+        var titles = T.discoverPicks(lovedShelf, [{ query: { kind: "subject", value: "fantasy" }, docs: [dupe] }], [first.key, T.discoverTitleKey(first)])
+          .map(function (p) { return p.doc.title; });
+        assert(titles.indexOf("Warbreaker") === -1, "duplicate listing hidden too");
+      });
+      test("discoverPicks: at most two from one author", function () {
+        var docs = ["One", "Two", "Three", "Four"].map(function (t) { return olDoc({ title: t, author_name: ["Ursula K. Le Guin"], subject: ["Fantasy"] }); });
+        var picks = T.discoverPicks(lovedShelf, [{ query: { kind: "author", value: "Ursula K. Le Guin" }, docs: docs }]);
+        eq(picks.length, 2, "capped per author");
       });
 
       // --- calendar-day maths (daylight-saving safety) ------------------------

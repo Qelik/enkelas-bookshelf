@@ -148,6 +148,10 @@ export interface OLDoc {
   cover_i?: number;
   isbn?: string[];
   subject?: string[];
+  /** Only asked for by the discovery feed: rough popularity and reader ratings. */
+  edition_count?: number;
+  ratings_average?: number;
+  ratings_count?: number;
 }
 
 // --- Chart data ---------------------------------------------------------------
