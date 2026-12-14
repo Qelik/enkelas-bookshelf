@@ -5,7 +5,7 @@
 // service-worker scope so skipWaiting/clients/event types check correctly.
 const sw = self as unknown as ServiceWorkerGlobalScope;
 
-const CACHE = "enkelas-bookshelf-v59";
+const CACHE = "enkelas-bookshelf-v60";
 const SHELL = [
   "./",
   "./index.html",
@@ -18,6 +18,7 @@ const SHELL = [
   "./reader.js",
   "./spines.js",
   "./shelfie.js",
+  "./wrapped.js",
   "./vendor/jszip.min.js",
   "./manifest.json",
   "./icon-192.png",

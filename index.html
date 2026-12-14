@@ -75,6 +75,8 @@
   <main id="main">
     <!-- READING -->
     <section class="view" id="view-reading">
+      <!-- December only: stays until 31 Dec, then Wrapped lives in Progress › Stats -->
+      <div class="wrapped-banner" id="wrapped-banner" hidden></div>
       <div class="view-head">
         <h2>Currently Reading</h2>
         <div class="head-controls">
@@ -226,7 +228,7 @@
         <div class="head-controls">
           <button class="ghost" id="btn-snapshot">📸 Share snapshot</button>
           <button class="ghost" id="btn-month-recap">📅 Monthly recap</button>
-          <button class="primary" id="btn-year-review">🎉 Year in Review</button>
+          <button class="primary" id="btn-wrapped">✨ Wrapped</button>
         </div>
       </div>
       <div class="insights" id="insights"></div>
@@ -624,17 +626,6 @@
           <button type="submit" class="primary">Mark as finished</button>
         </div>
       </form>
-    </div>
-  </div>
-
-  <!-- YEAR IN REVIEW -->
-  <div class="modal-backdrop" id="year-modal" hidden>
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="year-title">
-      <div class="modal-head">
-        <h3 id="year-title">Year in Review</h3>
-        <button class="icon-btn" data-close-modal aria-label="Close">✕</button>
-      </div>
-      <div class="modal-body" id="year-body"></div>
     </div>
   </div>
 
@@ -1129,6 +1120,9 @@
       <div class="modal-body" id="giftgot-body"></div>
     </div>
   </div>
+
+  <!-- BOOKSHELF WRAPPED — full-screen story, built by wrapped.js on open -->
+  <div class="wrapped" id="wrapped" role="dialog" aria-modal="true" aria-label="Your year in books" hidden></div>
 
   <div class="toast-stack" id="toast-stack"></div>
 

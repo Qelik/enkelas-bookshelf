@@ -1,0 +1,152 @@
+{
+ "_comment": "Hand-worked answers for wrapped-2026.json, year 2026, as seen on 2027-01-10. Book references are by id; persona by id. The working is in tests.html next to the test that reads this file.",
+ "year": 2026,
+ "now": "2027-01-10T12:00:00",
+ "facts": {
+  "partial": false,
+  "daysElapsed": 365,
+  "hasData": true,
+  "booksFinished": 5,
+  "reads": 5,
+  "rereads": 1,
+  "dnf": 1,
+  "pagesRead": 1260,
+  "minutesListened": 600,
+  "minutesRead": 335,
+  "timedSessions": 8,
+  "sessions": 37,
+  "daysReading": 38,
+  "longestStreak": 26,
+  "bestDay": {
+   "date": "2026-01-06",
+   "pages": 150
+  },
+  "monthPages": [
+   500,
+   0,
+   380,
+   0,
+   290,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   90
+  ],
+  "monthBooks": [
+   1,
+   1,
+   1,
+   1,
+   1,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0
+  ],
+  "busiestMonth": 0,
+  "timeOfDay": "evening",
+  "weekday": 1,
+  "lastYear": {
+   "booksFinished": 1,
+   "pagesRead": 200
+  },
+  "goal": {
+   "target": 6,
+   "done": 5
+  },
+  "topGenres": [
+   {
+    "name": "Fantasy",
+    "count": 3
+   },
+   {
+    "name": "Adventure",
+    "count": 1
+   },
+   {
+    "name": "Classics",
+    "count": 1
+   },
+   {
+    "name": "Memoir",
+    "count": 1
+   }
+  ],
+  "genreCount": 4,
+  "newGenres": [
+   "Adventure",
+   "Classics",
+   "Memoir"
+  ],
+  "topAuthor": {
+   "name": "Ana Rivers",
+   "books": 2,
+   "pages": 800
+  },
+  "authorCount": 4,
+  "newAuthors": 3,
+  "topBooks": [
+   "a",
+   "d",
+   "b",
+   "c"
+  ],
+  "favourite": "a",
+  "longest": "a",
+  "shortest": "b",
+  "fastest": {
+   "book": "b",
+   "days": 0
+  },
+  "slowest": {
+   "book": "a",
+   "days": 15
+  },
+  "formats": {
+   "physical": 3,
+   "ebook": 1,
+   "audio": 1
+  },
+  "topMood": {
+   "mood": "😍",
+   "count": 4
+  },
+  "quote": {
+   "text": "The road remembers every traveller who loved it.",
+   "page": 42,
+   "book": "a"
+  },
+  "oldest": {
+   "book": "e",
+   "year": 1890
+  },
+  "persona": "steady"
+ },
+ "slides": [
+  "intro",
+  "books",
+  "pages",
+  "days",
+  "months",
+  "rhythm",
+  "genres",
+  "author",
+  "favourite",
+  "top",
+  "longest",
+  "formats",
+  "mood",
+  "quote",
+  "oldest",
+  "friends",
+  "persona",
+  "outro",
+  "stories"
+ ]
+}

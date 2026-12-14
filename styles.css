@@ -1315,3 +1315,131 @@ html[data-theme="dark"] .auth-why { background: #3a2e17; color: #f3dcae; border-
 @media (max-width: 720px) {
   .signedout-banner { margin: 12px 16px 0; font-size: 13px; flex-wrap: wrap; }
 }
+
+/* ---------- Bookshelf Wrapped: full-screen year story (src/wrapped.ts) ---------- */
+body.wrapped-open { overflow: hidden; }
+/* Toasts are the overlay's only feedback ("Image saved", export, errors), so
+   they have to sit above it rather than at their usual z-index of 80. */
+body.wrapped-open .toast-stack { z-index: 140; }
+.wrapped { position: fixed; inset: 0; z-index: 135; background: #120c09; }
+.wr-stage {
+  --wr-a: #3b1d14; --wr-b: #9c5b3a; --wr-ink: #fff6ec; --wr-accent: #f2c48d;
+  position: relative; width: 100%; height: 100%; margin: 0 auto; overflow: hidden; outline: none;
+  display: flex; flex-direction: column;
+  padding: calc(var(--safe-top) + 12px) 22px calc(env(safe-area-inset-bottom, 0px) + 22px);
+  background: linear-gradient(165deg, var(--wr-a), var(--wr-b));
+  color: var(--wr-ink);
+  -webkit-user-select: none; user-select: none; touch-action: none;
+}
+.wr-progress { position: relative; z-index: 3; display: flex; gap: 4px; }
+.wr-seg { flex: 1; height: 3px; border-radius: 3px; overflow: hidden; background: rgba(255,255,255,.3); background: color-mix(in srgb, var(--wr-ink) 28%, transparent); }
+.wr-seg i { display: block; width: 0; height: 100%; background: var(--wr-ink); }
+.wr-seg.done i { width: 100%; }
+.wr-seg.active i { animation: wr-fill var(--wr-ms, 6500ms) linear forwards; }
+.wr-stage.paused .wr-seg.active i { animation-play-state: paused; }
+@keyframes wr-fill { from { width: 0; } to { width: 100%; } }
+.wr-top { position: relative; z-index: 3; display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.wr-brand { flex: 1; font: 700 12px/1 var(--sans); letter-spacing: 1.6px; text-transform: uppercase; opacity: .85; }
+.wr-icon {
+  width: 38px; height: 38px; border: none; border-radius: 50%; cursor: pointer; font-size: 17px; color: inherit;
+  background: rgba(255,255,255,.14); background: color-mix(in srgb, var(--wr-ink) 14%, transparent);
+}
+.wr-icon:focus-visible, .wr-btn:focus-visible, .wr-chip:focus-visible { outline: 2px solid var(--wr-ink); outline-offset: 2px; }
+/* Tap the left third to go back, anywhere else to go on. The zones sit under
+   the slide, whose text lets taps fall through to them. */
+.wr-zone { position: absolute; top: 90px; bottom: 0; z-index: 1; padding: 0; border: none; background: transparent; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.wr-prev { left: 0; width: 32%; }
+.wr-next { right: 0; width: 68%; }
+.wr-zone:focus-visible { outline: 2px solid var(--wr-ink); outline-offset: -8px; border-radius: 16px; }
+.wr-slide {
+  position: relative; z-index: 2; flex: 1; min-height: 0; pointer-events: none;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  padding: 18px 4px 6px; text-align: center;
+}
+.wr-slide button { pointer-events: auto; }
+.wr-stage[data-kind="stories"] .wr-slide { overflow-y: auto; justify-content: safe center; touch-action: pan-y; pointer-events: auto; }
+/* The slide's background: painted on a canvas by paintBackdrop() (the same
+   painter as the shared image), drifting slowly so the shapes feel alive. */
+.wr-bg { position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; pointer-events: none; transform-origin: 50% 40%; animation: wr-drift 16s ease-in-out infinite alternate; }
+.wr-bg.in { animation: wr-bg-in .5s ease both, wr-drift 16s ease-in-out infinite alternate; }
+@keyframes wr-bg-in { from { opacity: .35; } to { opacity: 1; } }
+@keyframes wr-drift { from { transform: scale(1.03); } to { transform: scale(1.1) rotate(.6deg); } }
+.wr-stage:not([data-light="1"]) .wr-slide { text-shadow: 0 2px 16px rgba(0,0,0,.35); }
+.wr-slide > *, .wr-lines > p, .wr-list > li { animation: wr-rise .6s cubic-bezier(.2,.7,.2,1) both; animation-delay: calc(var(--i, 0) * 110ms + 80ms); }
+@keyframes wr-rise { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: none; } }
+
+.wr-kicker { margin: 0; font: 600 clamp(17px, 4.6vw, 21px)/1.3 var(--sans); color: var(--wr-accent); }
+.wr-big { margin: 2px 0; font: 700 clamp(84px, 30vw, 150px)/1 var(--serif); letter-spacing: -2px; font-variant-numeric: tabular-nums; max-width: 100%; }
+.wr-big.word { font-size: clamp(46px, 14vw, 74px); line-height: 1.05; letter-spacing: -1px; overflow-wrap: anywhere; }
+.wr-big.long { font-size: clamp(32px, 9.5vw, 50px); }
+.wr-stage[data-kind="intro"] .wr-big { font-size: clamp(96px, 32vw, 160px); letter-spacing: -3px; }
+.wr-stage[data-kind="persona"] .wr-big, .wr-stage[data-kind="mood"] .wr-big { font-size: clamp(88px, 27vw, 128px); letter-spacing: 0; }
+.wr-label { margin: 0; font: 600 clamp(22px, 6.4vw, 30px)/1.25 var(--serif); max-width: 100%; overflow-wrap: anywhere; }
+.wr-lines { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; max-width: 420px; }
+.wr-lines p { margin: 0; font-size: 16px; line-height: 1.45; opacity: .92; }
+
+.wr-covers { display: flex; justify-content: center; gap: 12px; margin: 4px 0 8px; }
+.wr-cover { width: 92px; height: 138px; border-radius: 8px; object-fit: cover; box-shadow: 0 14px 34px rgba(0,0,0,.35); }
+.wr-cover.solo { width: min(46vw, 190px); height: auto; aspect-ratio: 2 / 3; }
+.wr-cover-blank { display: flex; align-items: center; justify-content: center; padding: 10px; overflow: hidden; background: hsl(var(--h) 38% 42%); color: #fff; font: 600 14px/1.25 var(--serif); text-align: center; }
+.wr-cover-blank.solo { font-size: 20px; }
+
+
+.wr-list { list-style: none; display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: 380px; margin: 8px 0 0; padding: 0; text-align: left; }
+.wr-list li { display: flex; align-items: center; gap: 16px; }
+.wr-lead { flex: 0 0 38px; font: 700 30px/1 var(--serif); color: var(--wr-accent); text-align: center; }
+.wr-item { display: flex; flex-direction: column; min-width: 0; }
+.wr-item strong { font: 600 20px/1.25 var(--serif); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wr-item small { font-size: 13.5px; opacity: .8; }
+
+.wr-quote { max-width: 420px; margin: 8px 0 0; }
+.wr-quote p { margin: 0 0 14px; font: italic 400 clamp(21px, 5.8vw, 27px)/1.45 var(--serif); }
+.wr-quote p::before { content: "“"; }
+.wr-quote p::after { content: "”"; }
+.wr-quote cite { font: normal 600 14px var(--sans); color: var(--wr-accent); }
+
+.wr-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; width: 100%; max-width: 400px; margin-top: 8px; }
+.wr-tile { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 14px 10px; border-radius: 16px; background: rgba(255,255,255,.12); background: color-mix(in srgb, var(--wr-ink) 12%, transparent); }
+.wr-tile b { font: 700 26px/1.1 var(--serif); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wr-tile b.sm { font-size: 17px; line-height: 1.2; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.wr-tile span { font: 600 10.5px/1.2 var(--sans); letter-spacing: .8px; text-transform: uppercase; opacity: .8; }
+.wr-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
+.wr-btn {
+  padding: 10px 16px; border: none; border-radius: 999px; cursor: pointer; font: 600 14px var(--sans); color: var(--wr-ink);
+  background: rgba(255,255,255,.14); background: color-mix(in srgb, var(--wr-ink) 14%, transparent);
+}
+.wr-btn.primary { background: var(--wr-ink); color: var(--wr-a); }
+/* Last slide: the story images, three across, each a tap-to-share button. */
+.wr-stories { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; width: 100%; max-width: 330px; margin-top: 6px; }
+.wr-story { display: block; padding: 0; border: none; border-radius: 12px; overflow: hidden; aspect-ratio: 9 / 16; cursor: pointer; background: rgba(255,255,255,.1); box-shadow: 0 10px 24px rgba(0,0,0,.35); transition: transform .15s ease; }
+.wr-story img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.wr-story:hover, .wr-story:focus-visible { transform: translateY(-2px) scale(1.03); }
+.wr-story:focus-visible { outline: 2px solid var(--wr-ink); outline-offset: 2px; }
+.wr-story.wait { cursor: default; background: linear-gradient(110deg, rgba(255,255,255,.08) 30%, rgba(255,255,255,.24) 50%, rgba(255,255,255,.08) 70%); background-size: 250% 100%; animation: wr-shimmer 1.2s linear infinite; }
+@keyframes wr-shimmer { from { background-position: 100% 0; } to { background-position: -150% 0; } }
+.wr-btn:disabled { opacity: .6; cursor: progress; }
+.wr-years { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; margin-top: 14px; font-size: 13px; opacity: .9; }
+.wr-years span { margin-right: 4px; }
+.wr-chip { padding: 5px 12px; border-radius: 999px; cursor: pointer; font: 600 13px var(--sans); color: inherit; background: transparent; border: 1px solid rgba(255,255,255,.4); border-color: color-mix(in srgb, var(--wr-ink) 40%, transparent); }
+
+/* Larger screens: a phone-shaped story in the middle, not a stretched one. */
+@media (min-width: 700px) {
+  .wrapped { display: flex; align-items: center; justify-content: center; background: rgba(18, 12, 9, .9); }
+  .wr-stage { width: min(460px, calc((100dvh - 48px) * 9 / 16)); height: min(calc(100dvh - 48px), 820px); border-radius: 26px; box-shadow: 0 30px 80px rgba(0,0,0,.5); padding-top: 16px; }
+}
+.wrapped.reduced *, .wrapped.reduced *::before, .wrapped.reduced *::after { animation: none !important; transition: none !important; }
+.wrapped.reduced .wr-seg.active i { width: 100%; }
+@media (prefers-reduced-motion: reduce) {
+  .wrapped *, .wrapped *::before, .wrapped *::after { animation: none !important; transition: none !important; }
+  .wrapped .wr-seg.active i { width: 100%; }
+}
+
+/* December banner at the top of the Reading tab (renderWrappedBanner). */
+.wrapped-banner { display: flex; align-items: stretch; margin: 0 0 18px; border-radius: var(--radius); overflow: hidden; color: #fff6ec; background: linear-gradient(120deg, #3b1d14, #9c5b3a 60%, #c98a4b); box-shadow: var(--shadow); }
+.wb-open { flex: 1; display: flex; align-items: center; gap: 14px; padding: 14px 16px; border: none; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.wb-spark { font-size: 26px; }
+.wb-text { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.wb-text strong { font: 600 17px/1.25 var(--serif); }
+.wb-text small { font-size: 13px; opacity: .85; }
+.wb-go { font-size: 20px; opacity: .8; transition: transform .2s ease; }
+.wb-open:hover .wb-go { transform: translateX(3px); opacity: 1; }

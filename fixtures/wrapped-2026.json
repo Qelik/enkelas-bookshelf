@@ -1,0 +1,578 @@
+{
+ "_comment": "Shared fixture for Bookshelf Wrapped. Every date is local time (no Z) so the answers don't depend on the time zone the tests run in. The expected answers live in wrapped-2026.expected.json and were worked out by hand; the iOS port must reproduce them.",
+ "version": 1,
+ "updatedAt": "2027-01-10T12:00:00",
+ "settings": {
+  "goal": {
+   "year": 2026,
+   "target": 6,
+   "pagesTarget": 0,
+   "dailyPages": 0
+  }
+ },
+ "books": [
+  {
+   "id": "a",
+   "title": "The Long Road",
+   "author": "Ana Rivers",
+   "format": "physical",
+   "totalPages": 500,
+   "status": "finished",
+   "rating": 5,
+   "tags": [
+    "Fantasy",
+    "Adventure"
+   ],
+   "publishedYear": 1954,
+   "startedAt": "2026-01-05T20:00:00",
+   "finishedAt": "2026-01-20T21:00:00",
+   "addedAt": "2024-01-01T12:00:00",
+   "finishHistory": [
+    {
+     "date": "2026-01-20T21:00:00",
+     "rating": 5
+    }
+   ],
+   "readCount": 1,
+   "quotes": [
+    {
+     "id": "qa1",
+     "text": "The road remembers every traveller who loved it.",
+     "page": 42,
+     "at": "2026-01-06T21:05:00"
+    }
+   ],
+   "logs": [
+    {
+     "id": "l1",
+     "date": "2026-01-05T20:00:00",
+     "pages": 100,
+     "minutes": 60,
+     "mood": "😍",
+     "note": ""
+    },
+    {
+     "id": "l2",
+     "date": "2026-01-06T21:00:00",
+     "pages": 150,
+     "minutes": 90,
+     "mood": "😍",
+     "note": ""
+    },
+    {
+     "id": "l3",
+     "date": "2026-01-07T22:30:00",
+     "pages": 50,
+     "minutes": 30,
+     "mood": "😍",
+     "note": ""
+    },
+    {
+     "id": "l4",
+     "date": "2026-01-20T21:00:00",
+     "pages": 200,
+     "minutes": 0,
+     "mood": "",
+     "note": "Finished the book"
+    }
+   ]
+  },
+  {
+   "id": "b",
+   "title": "Short Tales",
+   "author": "Ben Stone",
+   "format": "ebook",
+   "totalPages": 120,
+   "status": "finished",
+   "rating": 4,
+   "tags": [
+    "Fantasy"
+   ],
+   "publishedYear": 2020,
+   "startedAt": "2026-03-02T08:00:00",
+   "finishedAt": "2026-03-02T19:00:00",
+   "addedAt": "2024-01-01T12:00:00",
+   "finishHistory": [
+    {
+     "date": "2026-03-02T19:00:00",
+     "rating": 4
+    }
+   ],
+   "readCount": 1,
+   "quotes": [
+    {
+     "id": "qb1",
+     "text": "Small stories can hold the widest skies.",
+     "page": 7,
+     "at": null
+    }
+   ],
+   "logs": [
+    {
+     "id": "l5",
+     "date": "2026-03-02T08:00:00",
+     "pages": 60,
+     "minutes": 40,
+     "mood": "☕",
+     "note": ""
+    },
+    {
+     "id": "l6",
+     "date": "2026-03-02T19:00:00",
+     "pages": 60,
+     "minutes": 40,
+     "mood": "😍",
+     "note": ""
+    }
+   ]
+  },
+  {
+   "id": "c",
+   "title": "Ocean Sounds",
+   "author": "Cara Lake",
+   "format": "audio",
+   "totalPages": 600,
+   "status": "finished",
+   "rating": 3,
+   "tags": [
+    "Memoir"
+   ],
+   "publishedYear": null,
+   "startedAt": "2026-02-01T18:00:00",
+   "finishedAt": "2026-02-10T18:30:00",
+   "addedAt": "2024-01-01T12:00:00",
+   "finishHistory": [
+    {
+     "date": "2026-02-10T18:30:00",
+     "rating": 3
+    }
+   ],
+   "readCount": 1,
+   "quotes": [],
+   "logs": [
+    {
+     "id": "l7",
+     "date": "2026-02-01T18:00:00",
+     "pages": 300,
+     "minutes": 300,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l8",
+     "date": "2026-02-10T18:30:00",
+     "pages": 300,
+     "minutes": 300,
+     "mood": "",
+     "note": ""
+    }
+   ]
+  },
+  {
+   "id": "d",
+   "title": "Old Friend",
+   "author": "Ana Rivers",
+   "format": "physical",
+   "totalPages": 300,
+   "status": "finished",
+   "rating": 4,
+   "tags": [
+    "Fantasy"
+   ],
+   "publishedYear": 1990,
+   "startedAt": "2024-05-01T12:00:00",
+   "finishedAt": "2026-04-15T20:00:00",
+   "addedAt": "2024-01-01T12:00:00",
+   "finishHistory": [
+    {
+     "date": "2024-06-01T12:00:00",
+     "rating": 4
+    },
+    {
+     "date": "2026-04-15T20:00:00",
+     "rating": 4
+    }
+   ],
+   "readCount": 2,
+   "quotes": [],
+   "logs": [
+    {
+     "id": "l9",
+     "date": "2024-05-20T12:00:00",
+     "pages": 300,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    }
+   ]
+  },
+  {
+   "id": "e",
+   "title": "Imported Classic",
+   "author": "Dee Hart",
+   "format": "physical",
+   "totalPages": 250,
+   "status": "finished",
+   "rating": null,
+   "tags": [
+    "Classics"
+   ],
+   "publishedYear": 1890,
+   "startedAt": "2026-05-10T00:00:00",
+   "finishedAt": "2026-05-10T00:00:00",
+   "addedAt": "2024-01-01T12:00:00",
+   "finishHistory": [],
+   "readCount": 1,
+   "quotes": [],
+   "logs": [
+    {
+     "id": "l10",
+     "date": "2026-05-10T00:00:00",
+     "pages": 250,
+     "minutes": 0,
+     "mood": "",
+     "note": "Imported from Goodreads"
+    }
+   ]
+  },
+  {
+   "id": "f",
+   "title": "Last Year Book",
+   "author": "Eve North",
+   "format": "physical",
+   "totalPages": 200,
+   "status": "finished",
+   "rating": 2,
+   "tags": [
+    "Mystery"
+   ],
+   "publishedYear": null,
+   "startedAt": "2025-10-20T20:00:00",
+   "finishedAt": "2025-11-01T20:00:00",
+   "addedAt": "2024-01-01T12:00:00",
+   "finishHistory": [
+    {
+     "date": "2025-11-01T20:00:00",
+     "rating": 2
+    }
+   ],
+   "readCount": 1,
+   "quotes": [],
+   "logs": [
+    {
+     "id": "l11",
+     "date": "2025-10-20T20:00:00",
+     "pages": 100,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l12",
+     "date": "2025-11-01T20:00:00",
+     "pages": 100,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    }
+   ]
+  },
+  {
+   "id": "g",
+   "title": "Dropped",
+   "author": "Finn Gray",
+   "format": "physical",
+   "totalPages": 400,
+   "status": "dnf",
+   "rating": null,
+   "tags": [],
+   "publishedYear": null,
+   "startedAt": "2026-05-25T20:00:00",
+   "finishedAt": "2026-06-01T20:00:00",
+   "addedAt": "2024-01-01T12:00:00",
+   "finishHistory": [],
+   "readCount": 1,
+   "quotes": [],
+   "logs": [
+    {
+     "id": "l13",
+     "date": "2026-05-25T20:00:00",
+     "pages": 40,
+     "minutes": 0,
+     "mood": "😴",
+     "note": ""
+    }
+   ]
+  },
+  {
+   "id": "h",
+   "title": "Currently",
+   "author": "Gil Moss",
+   "format": "physical",
+   "totalPages": 350,
+   "status": "reading",
+   "rating": null,
+   "tags": [],
+   "publishedYear": null,
+   "startedAt": "2026-12-01T07:30:00",
+   "finishedAt": null,
+   "addedAt": "2024-01-01T12:00:00",
+   "finishHistory": [],
+   "readCount": 1,
+   "quotes": [],
+   "logs": [
+    {
+     "id": "l14",
+     "date": "2026-12-01T07:30:00",
+     "pages": 30,
+     "minutes": 25,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l15",
+     "date": "2026-12-02T07:30:00",
+     "pages": 30,
+     "minutes": 25,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l16",
+     "date": "2026-12-03T07:30:00",
+     "pages": 30,
+     "minutes": 25,
+     "mood": "",
+     "note": ""
+    }
+   ]
+  },
+  {
+   "id": "j",
+   "title": "Spring Stretch",
+   "author": "Ivy Bell",
+   "format": "physical",
+   "totalPages": 400,
+   "status": "reading",
+   "rating": null,
+   "tags": [],
+   "publishedYear": null,
+   "startedAt": "2026-03-05T20:00:00",
+   "finishedAt": null,
+   "addedAt": "2024-01-01T12:00:00",
+   "finishHistory": [],
+   "readCount": 1,
+   "quotes": [],
+   "logs": [
+    {
+     "id": "l17",
+     "date": "2026-03-05T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l18",
+     "date": "2026-03-06T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l19",
+     "date": "2026-03-07T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l20",
+     "date": "2026-03-08T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l21",
+     "date": "2026-03-09T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l22",
+     "date": "2026-03-10T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l23",
+     "date": "2026-03-11T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l24",
+     "date": "2026-03-12T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l25",
+     "date": "2026-03-13T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l26",
+     "date": "2026-03-14T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l27",
+     "date": "2026-03-15T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l28",
+     "date": "2026-03-16T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l29",
+     "date": "2026-03-17T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l30",
+     "date": "2026-03-18T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l31",
+     "date": "2026-03-19T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l32",
+     "date": "2026-03-20T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l33",
+     "date": "2026-03-21T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l34",
+     "date": "2026-03-22T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l35",
+     "date": "2026-03-23T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l36",
+     "date": "2026-03-24T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l37",
+     "date": "2026-03-25T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l38",
+     "date": "2026-03-26T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l39",
+     "date": "2026-03-27T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l40",
+     "date": "2026-03-28T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l41",
+     "date": "2026-03-29T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    },
+    {
+     "id": "l42",
+     "date": "2026-03-30T20:00:00",
+     "pages": 10,
+     "minutes": 0,
+     "mood": "",
+     "note": ""
+    }
+   ]
+  }
+ ]
+}

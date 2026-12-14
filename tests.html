@@ -1255,6 +1255,132 @@
         assert(T.passwordStrength("password123").score === 1, "blocklisted is never strong");
       });
 
+      // --- Bookshelf Wrapped -------------------------------------------------
+      // wrapped.js loads on demand like shelfie.js. The fixture is shared with
+      // the (future) iOS port, so these answers are the contract between them.
+      // Working for the fixture, 2026 as seen on 2027-01-10:
+      //  - finishes: a (Jan), c (Feb), b (Mar), d (Apr, a re-read: first read 2024), e (May, import) → 5 books, 5 reads, 1 re-read
+      //  - pages exclude audio c (600 min → minutesListened): a 500 + b 120 + e 250 + g 40 + h 90 + j 26×10 = 1260
+      //  - lumps ("Finished the book" 200 on a, "Imported from Goodreads" 250 on e) count as pages but not as
+      //    sessions, so the best day is 6 Jan (150), not e's 250. Sessions: a3 b2 c2 g1 h3 j26 = 37
+      //  - days: a 4, c 2, b 1, j 26, e 1, g 1, h 3 = 38; longest run is j's 5–30 Mar, which crosses both the
+      //    US (8 Mar) and EU (29 Mar) clock changes = 26
+      //  - genres: Fantasy 3 (a b d), then Adventure/Classics/Memoir 1 each, by key; Fantasy was already read in
+      //    2024 (d's first read), Mystery in 2025, so the new ones are Adventure, Classics, Memoir
+      //  - top books: a 5★; b and d 4★, d finished later so first; c 3★; e unrated
+      //  - fastest: b in 0 days; slowest: a, 5→20 Jan = 15; d is a re-read and e has no real session, so neither counts
+      if (T.loadWrapped) {
+        var WR = await T.loadWrapped();
+        var wrFixture = await (await fetch("./fixtures/wrapped-2026.json", { cache: "no-store" })).json();
+        var wrExpected = await (await fetch("./fixtures/wrapped-2026.expected.json", { cache: "no-store" })).json();
+        var wrBooks = T.normalize(wrFixture).books;
+        var wrGoal = wrFixture.settings.goal;
+        var wrNow = new Date(wrExpected.now);
+        var wrFacts = WR.wrappedYear(wrBooks, wrGoal, wrExpected.year, wrNow);
+        var idOf = function (b) { return b ? b.id : null; };
+        var wrComparable = function (f) {
+          var c = JSON.parse(JSON.stringify(f));
+          c.topBooks = f.topBooks.map(idOf);
+          ["favourite", "longest", "shortest"].forEach(function (k) { c[k] = idOf(f[k]); });
+          ["fastest", "slowest", "quote", "oldest"].forEach(function (k) { if (f[k]) c[k].book = idOf(f[k].book); });
+          c.persona = f.persona.id;
+          return c;
+        };
+        var wrBook = function (o) {
+          return T.normalize({ books: [Object.assign({ id: "x", title: "X", author: "Someone", totalPages: 200, format: "physical", status: "finished", logs: [], finishHistory: [] }, o)] }).books[0];
+        };
+
+        test("wrappedYear matches every hand-worked answer in the shared fixture", function () {
+          var got = wrComparable(wrFacts), bad = [];
+          Object.keys(wrExpected.facts).forEach(function (k) {
+            if (JSON.stringify(got[k]) !== JSON.stringify(wrExpected.facts[k])) bad.push(k + ": expected " + JSON.stringify(wrExpected.facts[k]) + ", got " + JSON.stringify(got[k]));
+          });
+          assert(!bad.length, bad.join(" · "));
+        });
+
+        test("Wrapped tells the fixture's year in the expected slides", function () {
+          eq(WR.buildSlides(wrFacts, "Enkela").map(function (s) { return s.kind; }), wrExpected.slides, "slide order");
+        });
+
+        test("the biggest-month slide names the month and draws no chart", function () {
+          var m = WR.buildSlides(wrFacts, "Enkela").filter(function (x) { return x.kind === "months"; })[0];
+          eq([m.card.big, m.card.lines], ["January", ["500 pages · 1 book"]], "just the month and its totals");
+          eq(Object.keys(m.card).indexOf("bars"), -1, "no per-month bars");
+          eq(m.ghost, "JAN", "the month, huge, in the background");
+        });
+
+        test("wrappedYear marks an unfinished year as so far and counts days to today", function () {
+          var f = WR.wrappedYear(wrBooks, wrGoal, 2026, new Date(2026, 11, 14, 9, 0));
+          eq(f.partial, true, "partial");
+          eq(f.daysElapsed, 348, "1 Jan to 14 Dec inclusive");
+        });
+
+        test("wrappedYear looks back from 2025 at 2024 for comparisons", function () {
+          var f = WR.wrappedYear(wrBooks, wrGoal, 2025, wrNow);
+          eq(f.booksFinished, 1, "only f");
+          eq(f.pagesRead, 200, "f's two sessions");
+          eq(f.lastYear, { booksFinished: 1, pagesRead: 300 }, "d's first read and its 2024 session");
+          eq(f.newAuthors, 1, "Eve North is new; Ana Rivers was read in 2024");
+          eq(f.goal, null, "the goal belongs to 2026");
+        });
+
+        test("yearsWithReading lists every year with a finish or a session, newest first", function () {
+          eq(WR.yearsWithReading(wrBooks), [2026, 2025, 2024]);
+        });
+
+        test("wrappedYear has nothing to say about an empty year", function () {
+          var f = WR.wrappedYear(wrBooks, wrGoal, 2019, wrNow);
+          eq(f.hasData, false, "hasData");
+          eq(f.booksFinished, 0, "books");
+          eq(f.persona.id, "steady", "persona falls back");
+        });
+
+        test("an edited finish date moves the book into the year it now says", function () {
+          // The edit form changes finishedAt and leaves finishHistory alone.
+          var b = wrBook({ finishedAt: "2026-01-02T12:00:00", finishHistory: [{ date: "2025-12-30T12:00:00", rating: null }] });
+          eq(WR.wrappedYear([b], null, 2026, wrNow).booksFinished, 1, "counts in 2026");
+          eq(WR.wrappedYear([b], null, 2025, wrNow).booksFinished, 0, "no longer in 2025");
+        });
+
+        test("wrappedYear won't name a time of day from fewer than five sessions", function () {
+          var logs = [1, 2, 3, 4].map(function (d) { return { id: "s" + d, date: "2026-02-0" + d + "T23:00:00", pages: 10, minutes: 0, mood: "", note: "" }; });
+          var f = WR.wrappedYear([wrBook({ status: "reading", logs: logs })], null, 2026, wrNow);
+          eq(f.timeOfDay, null, "four late nights isn't a habit yet");
+          logs.push({ id: "s5", date: "2026-02-05T23:00:00", pages: 10, minutes: 0, mood: "", note: "" });
+          eq(WR.wrappedYear([wrBook({ status: "reading", logs: logs })], null, 2026, wrNow).timeOfDay, "night", "five is");
+        });
+
+        test("an audiobook-only year reports listening time, not pages", function () {
+          var b = wrBook({ format: "audio", totalPages: 480, finishedAt: "2026-03-01T20:00:00",
+            logs: [{ id: "a1", date: "2026-03-01T20:00:00", pages: 480, minutes: 480, mood: "", note: "" }] });
+          var f = WR.wrappedYear([b], null, 2026, wrNow);
+          eq([f.pagesRead, f.minutesListened, f.minutesRead], [0, 480, 0], "pages / listened / timed reading");
+          eq(f.longest, null, "an audiobook's length isn't pages");
+          var pages = WR.buildSlides(f, "E").filter(function (s) { return s.kind === "pages"; })[0];
+          eq([pages.card.big, pages.card.label], ["8", "hours of audiobooks"], "the pages slide becomes a listening slide");
+        });
+
+        test("wrappedYear picks the persona whose rule comes first", function () {
+          var long = [1, 2, 3].map(function (i) { return wrBook({ id: "m" + i, title: "Tome " + i, totalPages: 600, finishedAt: "2026-0" + i + "-10T20:00:00" }); });
+          eq(WR.wrappedYear(long, null, 2026, wrNow).persona.id, "marathoner", "three 600-page books");
+          var loyal = [1, 2, 3].map(function (i) { return wrBook({ id: "l" + i, title: "Part " + i, author: "Same Author", totalPages: 200, finishedAt: "2026-0" + i + "-10T20:00:00" }); });
+          eq(WR.wrappedYear(loyal, null, 2026, wrNow).persona.id, "loyalist", "three by one author");
+        });
+      }
+
+      test("the Wrapped banner shows only in December, for that year", function () {
+        eq(T.wrappedBannerYear(new Date(2026, 11, 1, 9)), 2026, "1 Dec");
+        eq(T.wrappedBannerYear(new Date(2026, 11, 31, 23, 59)), 2026, "31 Dec, last minute");
+        eq(T.wrappedBannerYear(new Date(2027, 0, 1, 0, 1)), 0, "gone on 1 Jan");
+        eq(T.wrappedBannerYear(new Date(2026, 10, 30, 12)), 0, "not yet in November");
+      });
+
+      test("the Stats button opens this year's Wrapped in December, last year's otherwise", function () {
+        eq(T.wrappedDefaultYear(new Date(2026, 11, 14)), 2026, "December: the year being wrapped");
+        eq(T.wrappedDefaultYear(new Date(2027, 0, 2)), 2026, "January: the year just ended");
+        eq(T.wrappedDefaultYear(new Date(2027, 6, 1)), 2026, "July: still last year's, until the next December");
+      });
+
       // --- render results ----------------------------------------------------
       var box = document.getElementById("results");
       box.innerHTML = results.map(function (r) {

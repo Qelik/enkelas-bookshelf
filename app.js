@@ -37,6 +37,13 @@ async function loadShelfie() {
         Shelfie = await import("./shelfie.js");
     return Shelfie;
 }
+/* Wrapped is a once-a-year screen, so it loads the first time it's opened. */
+let Wrapped = null;
+async function loadWrapped() {
+    if (!Wrapped)
+        Wrapped = await import("./wrapped.js");
+    return Wrapped;
+}
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
@@ -56,7 +63,7 @@ const SIGNEDOUT_KEY = "enkelas-bookshelf-signedout";
 // changes the account didn't — the undo for picking the wrong side.
 const REPLACED_KEY = "enkelas-bookshelf-replaced";
 const SCHEMA_VERSION = 1;
-const APP_VERSION = "2026.12.14b"; // bump alongside the sw.js CACHE version on each release
+const APP_VERSION = "2026.12.14c"; // bump alongside the sw.js CACHE version on each release
 const DAY = 86400000;
 // URL of the Cloudflare sync worker. Empty = no accounts/sync (app stays fully local).
 // Set after deploy; a per-device override can be set via localStorage "enkelas-sync-api".
@@ -164,7 +171,6 @@ let ownedLocation = "", ownedUnreadOnly = false;
 let libraryTag = "", libraryCollection = "", libraryView = "grid";
 let libraryFormat = "", libraryRating = 0;
 let currentDetailId = null;
-let yearReviewYear = new Date().getFullYear();
 const supportsFS = "showSaveFilePicker" in window && "showOpenFilePicker" in window;
 // Dev-mode perf logging: run `localStorage.setItem("enkelas-perf","1")` then reload.
 const PERF = (() => { try {
@@ -2311,6 +2317,7 @@ function bookmarkHTML(b) {
     return `<p class="bookmark-line" title="Bookmark saved ${fmtDate(b.bookmark.date)}">🔖 ${b.bookmark.page ? "p." + b.bookmark.page : "Where I left off"}${b.bookmark.note ? " — “" + esc(b.bookmark.note) + "”" : ""}</p>`;
 }
 function renderReading() {
+    renderWrappedBanner();
     const all = state.books.filter((b) => b.status === "reading");
     const list = all.filter((b) => bookMatches(b, readingQuery)).sort((a, b) => new Date(b.addedAt).getTime() - new Date(a.addedAt).getTime());
     const empty = $("#reading-empty");
@@ -3218,6 +3225,8 @@ function renderChallenges() {
 // Stats view
 // ---------------------------------------------------------------------------
 function renderStatsView() {
+    const wy = wrappedDefaultYear();
+    $("#btn-wrapped").textContent = booksFinishedInYear(wy) > 0 || pagesReadInYear(wy) > 0 ? "✨ " + wy + " Wrapped" : "✨ Wrapped";
     const logs = [];
     state.books.forEach((b) => b.logs.forEach((l) => { const d = new Date(l.date); if (!isNaN(d.getTime()))
         logs.push({ d, pages: Number(l.pages) || 0 }); }));
@@ -3608,50 +3617,80 @@ function svgProgress(book) {
     return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="reading progress over time">${axis}${target}<path class="prog-area" d="${areaPath}"/><path class="prog-line" d="${linePath}"/>${dots}</svg>`;
 }
 // ---------------------------------------------------------------------------
-// Year in Review
+// Bookshelf Wrapped — the year as a tap-through story (src/wrapped.ts)
 // ---------------------------------------------------------------------------
-function openYearReview(year) {
-    yearReviewYear = year;
-    const finished = booksFinished().filter((b) => b.finishedAt && new Date(b.finishedAt).getFullYear() === year);
-    const pages = pagesReadInYear(year);
-    const rated = finished.filter((b) => b.rating);
-    const avg = rated.length ? (rated.reduce((s, b) => s + b.rating, 0) / rated.length) : 0;
-    const fav = rated.slice().sort((a, b) => (b.rating - a.rating) || (new Date(b.finishedAt).getTime() - new Date(a.finishedAt).getTime()))[0];
-    const longest = finished.slice().sort((a, b) => (b.totalPages || 0) - (a.totalPages || 0))[0];
-    const genres = {};
-    finished.forEach((b) => (b.tags || []).forEach((t) => genres[t] = (genres[t] || 0) + 1));
-    const topGenre = Object.keys(genres).sort((a, b) => genres[b] - genres[a])[0];
-    const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    const monthCounts = new Array(12).fill(0);
-    finished.forEach((b) => monthCounts[new Date(b.finishedAt).getMonth()]++);
-    const bestMonthIdx = monthCounts.indexOf(Math.max(...monthCounts));
-    const daysThisYear = Array.from(readingDaySet()).filter((t) => new Date(t).getFullYear() === year).length;
-    const tile = (n, l) => `<div class="yr-tile"><div class="yr-num">${n}</div><div class="yr-lbl">${l}</div></div>`;
-    const hasData = finished.length || pages;
-    $("#year-title").textContent = "🎉 " + year + " in Review";
-    $("#year-body").innerHTML = `
-      <div class="yr-nav">
-        <button class="ghost" data-year-nav="${year - 1}">◀ ${year - 1}</button>
-        <strong>${year}</strong>
-        <button class="ghost" data-year-nav="${year + 1}"${year >= new Date().getFullYear() ? " disabled" : ""}>${year + 1} ▶</button>
-      </div>
-      ${hasData ? `
-      <div class="yr-tiles">
-        ${tile(num(finished.length), "books finished")}
-        ${tile(num(pages), "pages read")}
-        ${tile(daysThisYear ? num(daysThisYear) : "0", "days reading")}
-        ${tile(avg ? avg.toFixed(1) + "★" : "—", "avg rating")}
-        ${tile(topGenre ? esc(topGenre) : "—", "top genre")}
-        ${tile(finished.length ? months[bestMonthIdx] : "—", "busiest month")}
-      </div>
-      ${fav ? `<div class="yr-highlight"><h5>⭐ Favourite read</h5><div class="yr-book">${coverHTML(fav)}<div><strong>${esc(fav.title)}</strong><br><span class="muted">${esc(fav.author)}</span><br>${starsHTML(fav.rating)}</div></div></div>` : ""}
-      ${longest && longest !== fav ? `<div class="yr-highlight"><h5>📏 Longest book</h5><div class="yr-book">${coverHTML(longest)}<div><strong>${esc(longest.title)}</strong><br><span class="muted">${num(longest.totalPages)} pages</span></div></div></div>` : ""}
-      <div class="yr-actions">
-        <button class="ghost" data-yr-action="image" data-year="${year}">🖼 Save as image</button>
-        <button class="ghost" data-yr-action="markdown" data-year="${year}">⬇ Export ${year} journal (.md)</button>
-      </div>
-      ` : `<p class="empty">No books finished in ${year} yet. Come back once you've read some!</p>`}`;
-    showModal("year-modal");
+// Took over from the Year in Review modal: the same numbers and more, plus a
+// story-sized image per slide. The year's journal export moved into its last slide.
+//
+// Where it lives: all of December, a banner at the top of the Reading tab (the
+// page the app opens on) that stays put until 31 December, opened or not. From
+// 1 January the banner is gone and the year's Wrapped is the Stats button's
+// (Progress › Stats) until the next December brings a new one.
+/** This year's Wrapped in December; the year before, the rest of the time. */
+function wrappedDefaultYear(now = new Date()) { return now.getMonth() === 11 ? now.getFullYear() : now.getFullYear() - 1; }
+let wrappedOpening = false;
+async function openWrapped(year) {
+    if (wrappedOpening)
+        return;
+    wrappedOpening = true;
+    try {
+        const W = await loadWrapped();
+        const now = new Date();
+        const goal = state.settings.goal;
+        const factsFor = (y) => W.wrappedYear(state.books, goal, y, now);
+        const years = W.yearsWithReading(state.books).filter((y) => factsFor(y).hasData);
+        let facts = factsFor(year ?? wrappedDefaultYear(now));
+        // Nothing in the default year (someone who only started this year): open
+        // the newest year that has something rather than an empty story.
+        if (!facts.hasData && year === undefined && years.length)
+            facts = factsFor(years[0]);
+        if (!facts.hasData) {
+            toast("📚", "Nothing to wrap yet", "Finish a book or log some pages and your Wrapped will be waiting.");
+            return;
+        }
+        const shown = facts.year;
+        W.showWrapped($("#wrapped"), facts, {
+            name: sharerName(),
+            appTitle: appTitle(),
+            years,
+            goalYear: now.getMonth() === 0 ? now.getFullYear() : null,
+            toast,
+            download: downloadFileBlob,
+            exportMarkdown: (y) => { downloadText("my-" + y + "-in-books.md", yearMarkdown(y)); toast("⬇️", "Year journal exported", y + " as Markdown"); },
+            openYear: (y) => { openWrapped(y); },
+            setGoal: () => {
+                switchView("goals");
+                $("#goal-year").value = String(shown + 1);
+                $("#goal-target").focus();
+            },
+            onClose: () => { },
+        });
+    }
+    catch (e) {
+        // Only a failed module fetch lands here (offline before it was ever cached).
+        toast("⚠️", "Couldn't open Wrapped", "Check your connection and try again.");
+    }
+    finally {
+        wrappedOpening = false;
+    }
+}
+/** December: the year whose Wrapped the banner offers. Any other month: 0. */
+function wrappedBannerYear(now = new Date()) { return now.getMonth() === 11 ? now.getFullYear() : 0; }
+/** The December banner on the Reading tab. No close button and no "seen"
+ *  state on purpose: it stays until 31 December, then hands over to Stats. */
+function renderWrappedBanner() {
+    const el = $("#wrapped-banner");
+    if (!el)
+        return;
+    const y = wrappedBannerYear();
+    const show = !!y && (booksFinishedInYear(y) > 0 || pagesReadInYear(y) > 0);
+    el.hidden = !show;
+    el.innerHTML = show ? `
+      <button class="wb-open" data-wrapped-open="${y}">
+        <span class="wb-spark" aria-hidden="true">✨</span>
+        <span class="wb-text"><strong>Your ${y} Wrapped is here</strong><small>Your year in books, one slide at a time. Here until 31 December, then in Progress › Stats.</small></span>
+        <span class="wb-go" aria-hidden="true">→</span>
+      </button>` : "";
 }
 // ---------------------------------------------------------------------------
 // Keepsakes: downloads, markdown journals, shareable cards, monthly recap
@@ -3968,61 +4007,6 @@ async function shareSnapshotCard() {
     catch (e) {
         toast("⚠️", "Couldn't create the card", "");
     }
-}
-async function shareYearCard(year) {
-    const finished = booksFinished().filter((b) => b.finishedAt && new Date(b.finishedAt).getFullYear() === year);
-    const pages = pagesReadInYear(year);
-    const rated = finished.filter((b) => b.rating);
-    const avg = rated.length ? (rated.reduce((s, b) => s + b.rating, 0) / rated.length) : 0;
-    const genres = {};
-    finished.forEach((b) => (b.tags || []).forEach((t) => genres[t] = (genres[t] || 0) + 1));
-    const topGenre = Object.keys(genres).sort((a, b) => genres[b] - genres[a])[0];
-    const daysThisYear = Array.from(readingDaySet()).filter((t) => new Date(t).getFullYear() === year).length;
-    const W = 1080, H = 1080;
-    const cv = document.createElement("canvas");
-    cv.width = W;
-    cv.height = H;
-    const ctx = cv.getContext("2d");
-    const g = ctx.createLinearGradient(0, 0, W, H);
-    g.addColorStop(0, "#9c5b3a");
-    g.addColorStop(1, "#c98a4b");
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, W, H);
-    ctx.fillStyle = "rgba(255,255,255,.12)";
-    for (let i = 0; i < 14; i++) {
-        const bw = 46 + (i * 37) % 40;
-        ctx.fillRect(60 + i * 70, H - 210, bw * 0.55, 150 + (i * 53) % 50);
-    }
-    ctx.fillStyle = "#fff";
-    ctx.textAlign = "center";
-    ctx.font = "600 72px Georgia, serif";
-    ctx.fillText(year + " in Books", W / 2, 150);
-    ctx.font = "30px Georgia, serif";
-    ctx.fillText(appTitle(), W / 2, 205);
-    const tiles = [
-        [num(finished.length), "books finished"],
-        [num(pages), "pages read"],
-        [num(daysThisYear), "days reading"],
-        [avg ? avg.toFixed(1) + "★" : "—", "average rating"],
-        [topGenre || "—", "top genre"],
-        [num(readingStreak().longest), "longest streak"],
-    ];
-    tiles.forEach(([v, l], i) => {
-        const col = i % 2, row = Math.floor(i / 2);
-        const x = W / 4 + col * (W / 2), y = 330 + row * 170;
-        ctx.font = "600 62px Georgia, serif";
-        ctx.fillText(String(v).length > 14 ? String(v).slice(0, 13) + "…" : String(v), x, y);
-        ctx.font = "24px Georgia, serif";
-        ctx.globalAlpha = .85;
-        ctx.fillText(l.toUpperCase(), x, y + 42);
-        ctx.globalAlpha = 1;
-    });
-    cv.toBlob((blob) => {
-        if (!blob)
-            return;
-        downloadFileBlob("year-in-books-" + year + ".png", blob);
-        toast("🖼", "Year card saved", year + " recap as an image");
-    }, "image/png");
 }
 // --- Gift list ---------------------------------------------------------------
 // Share the Want-to-Read books you don't own yet, so someone can buy them for
@@ -8047,23 +8031,12 @@ function init() {
         checkNewBadges();
         toast("🎯", "Goals saved", state.settings.goal.target + " books in " + state.settings.goal.year);
     });
-    // Year in Review + monthly recap
-    $("#btn-year-review").addEventListener("click", () => openYearReview(new Date().getFullYear()));
-    $("#year-body").addEventListener("click", (e) => {
-        const act = e.target.closest("[data-yr-action]");
-        if (act) {
-            const y = Number(act.dataset.year);
-            if (act.dataset.yrAction === "image")
-                shareYearCard(y);
-            else {
-                downloadText("my-" + y + "-in-books.md", yearMarkdown(y));
-                toast("⬇️", "Year journal exported", y + " as Markdown");
-            }
-            return;
-        }
-        const b = e.target.closest("[data-year-nav]");
-        if (b && !b.disabled)
-            openYearReview(Number(b.dataset.yearNav));
+    // Wrapped + monthly recap
+    $("#btn-wrapped").addEventListener("click", () => openWrapped());
+    $("#wrapped-banner").addEventListener("click", (e) => {
+        const open = e.target.closest("[data-wrapped-open]");
+        if (open)
+            openWrapped(Number(open.dataset.wrappedOpen));
     });
     $("#btn-month-recap").addEventListener("click", () => { const n = new Date(); openMonthlyRecap(n.getFullYear(), n.getMonth()); });
     $("#btn-snapshot").addEventListener("click", shareSnapshotCard);
@@ -8586,6 +8559,6 @@ export const BookshelfAPI = {
 };
 window.BookshelfAPI = BookshelfAPI; // kept on window for console + backwards-compat
 // Pure(ish) helpers exposed for the no-build test harness (tests.html).
-window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, discoverQueries, discoverPicks, discoverTitleKey, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, shelfVerdict, seriesMatches, parseSeriesString, derived, Spines, loadShelfie, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, holdMovedTooFar, sameAccount, tokenExpired, looksLikeLapsedSession };
+window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, discoverQueries, discoverPicks, discoverTitleKey, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, shelfVerdict, seriesMatches, parseSeriesString, derived, Spines, loadShelfie, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, holdMovedTooFar, sameAccount, tokenExpired, looksLikeLapsedSession, loadWrapped, wrappedDefaultYear, wrappedBannerYear };
 document.addEventListener("DOMContentLoaded", init);
 // The reader used to wire up here too; it now loads on first use (see loadReader).
