@@ -1255,6 +1255,48 @@
         assert(T.passwordStrength("password123").score === 1, "blocklisted is never strong");
       });
 
+      // --- broken covers fall back without inline handlers --------------------
+      // The app's CSP blocks inline onerror, so the swap is one capture-phase
+      // listener on document keyed off data-fallback. A malformed data: URL
+      // fails to decode with no network involved.
+      var BROKEN = "data:image/png;base64,AAAA";
+      async function breakImage(html) {
+        var box = document.createElement("div");
+        document.body.appendChild(box);
+        box.innerHTML = html;
+        var img = box.querySelector("img");
+        if (img) await new Promise(function (res) {
+          img.addEventListener("error", res); img.addEventListener("load", res); setTimeout(res, 2000);
+        });
+        box.remove();
+        return box;
+      }
+      var nasty = 'Tom & Jerry\'s <b>"Big"</b> Day';
+      test("coverHTML carries data-fallback, not an inline onerror", function () {
+        var html = T.coverHTML({ title: nasty, coverUrl: "https://example.com/c.jpg" }, "sm");
+        assert(!/onerror/i.test(html), "no inline handler: " + html);
+        var img = new DOMParser().parseFromString(html, "text/html").querySelector("img");
+        eq(img.dataset.fallback, "tile", "fallback kind");
+        eq(img.dataset.title, nasty, "title survives the attribute round-trip");
+      });
+      var tileBox = await breakImage(T.coverHTML({ title: nasty, coverUrl: BROKEN }, "sm"));
+      test("a broken cover becomes its title tile, title as text", function () {
+        var tile = tileBox.querySelector("div.cover");
+        assert(!tileBox.querySelector("img"), "the broken <img> is gone");
+        assert(tile, "a div.cover replaced it: " + tileBox.innerHTML);
+        assert(tile.classList.contains("sm"), "keeps the size class");
+        eq(tile.textContent, nasty, "title shown verbatim");
+        assert(!tile.querySelector("b"), "title markup is not parsed");
+      });
+      var phBox = await breakImage('<img src="' + BROKEN + '" alt="cover" data-fallback="ph" />');
+      test("a broken form preview shows No cover", function () {
+        eq(phBox.innerHTML, '<span class="cover-ph">No cover</span>', "preview box");
+      });
+      var candBox = await breakImage('<span class="cand-cover"><img src="' + BROKEN + '" alt="" data-fallback="cand" /></span>');
+      test("a broken Auto-fetch thumbnail shows the book glyph", function () {
+        eq(candBox.innerHTML, '<span class="cand-cover"><span class="cand-noimg">📕</span></span>', "candidate cover");
+      });
+
       // --- render results ----------------------------------------------------
       var box = document.getElementById("results");
       box.innerHTML = results.map(function (r) {
