@@ -39,7 +39,7 @@ struct SyncTests {
             tokenProvider: tokens.read,
             onTokenRenewed: { tokens.renew(from: $0, to: $1) }
         )
-        let engine = SyncEngine(store: store, client: client, tokens: tokens, defaults: defaults, replacedStorage: .inMemory())
+        let engine = SyncEngine(store: store, client: client, tokens: tokens, defaults: defaults, replacedStorage: .inMemory(), asideStorage: .inMemory())
         return (engine, store, defaults, tokens)
     }
 
@@ -282,22 +282,21 @@ struct SyncTests {
         // And the banner survives a relaunch — a status held only in memory is
         // how the web app came to show "saved in this browser" after a reload.
         let relaunched = SyncEngine(store: BookshelfStore(storage: .inMemory()), client: SyncClient(), tokens: tokens,
-                                    defaults: defaults, replacedStorage: .inMemory())
+                                    defaults: defaults, replacedStorage: .inMemory(), asideStorage: .inMemory())
         #expect(relaunched.status == .needsLogin)
         #expect(relaunched.signedOutAccount?.email == "a@test.local")
     }
 
-    @Test("a change made while the session is lapsed asks for a sign-in")
-    func lapsedChangeAsksToSignIn() async throws {
+    @Test("signed out, nothing is sent: the login screen is all there is")
+    func signedOutSendsNothing() async throws {
         let (engine, _, _, _) = await Self.expiredWithOfflineWork()
-        let before = engine.signedOutChanges
+        let sent = StubServer.requests("/api/data").count
 
         // What every commit calls (BookshelfApp wires store.onCommit to it).
         engine.schedulePush()
+        try await Task.sleep(for: .milliseconds(600))
 
-        // The app watches this count to open the sign-in sheet once the change
-        // is saved; nothing was sent, because there's no session to send it on.
-        #expect(engine.signedOutChanges == before + 1)
+        #expect(StubServer.requests("/api/data").count == sent)
         #expect(engine.status == .needsLogin)
     }
 
@@ -412,18 +411,114 @@ struct SyncTests {
         #expect(store.state.books.count == 2)
     }
 
-    @Test("a different account signing in doesn't inherit the old sync base")
-    func differentAccountStartsFresh() async throws {
-        let (engine, _, defaults, _) = await Self.expiredWithOfflineWork()
+    @Test("another account's books never go into the account signing in")
+    func differentAccountNeverInherits() async throws {
+        // The 2026-12-14 incident: a phone holding one person's shelf signed
+        // into another person's account, and one Cancel uploaded it over theirs.
+        let (engine, store, defaults, _) = await Self.expiredWithOfflineWork()
         StubServer.routes["POST /api/login"] = .init(200, #"{"token":"t3","user":{"id":"u9","email":"z@test.local","fullName":"Zed Other"}}"#)
         StubServer.routes["GET /api/data"] = .init(200, Self.shelfJSON(books: [("z", "Zed's Book")], updatedAt: "2026-01-01T00:00:00.000Z"))
+        StubServer.routes["PUT /api/data"] = .init(200, #"{"ok":true,"updatedAt":"2026-09-09T00:00:00.000Z"}"#)
+        let putsBefore = StubServer.requests("/api/data").filter { $0.method == "PUT" }.count
 
         try await engine.signIn(email: "z@test.local", password: "correct-horse-1")
 
-        // Same timestamp as the old base, different person: this is the sign-in
-        // question, not a quiet merge into someone else's account.
+        // No question, no upload: this device now holds Zed's shelf, on Zed's base.
+        #expect(engine.pendingConflict == nil)
+        #expect(StubServer.requests("/api/data").filter { $0.method == "PUT" }.count == putsBefore)
+        #expect(store.state.books.map(\.title) == ["Zed's Book"])
+        #expect(defaults.string(forKey: "enkelas-sync-base") == "2026-01-01T00:00:00.000Z")
+        // Ada's unsynced work is kept for Ada, and never offered to Zed.
+        #expect(engine.replacedCopy == nil)
+        #expect(engine.undoOffer == nil)
+    }
+
+    @Test("set-aside work is handed back when its own account signs in again")
+    func asideReturnsToItsOwner() async throws {
+        let (engine, _, _, _) = await Self.expiredWithOfflineWork()
+        StubServer.routes["POST /api/login"] = .init(200, #"{"token":"t3","user":{"id":"u9","email":"z@test.local","fullName":"Zed Other"}}"#)
+        StubServer.routes["GET /api/data"] = .init(200, Self.shelfJSON(books: [("z", "Zed's Book")], updatedAt: "2026-01-01T00:00:00.000Z"))
+        try await engine.signIn(email: "z@test.local", password: "correct-horse-1")
+
+        // Zed's session lapses; Ada signs in on the same phone.
+        engine.sessionExpired()
+        StubServer.routes["POST /api/login"] = .init(200, #"{"token":"t4","user":{"id":"u1","email":"a@test.local","fullName":"Ada Lovelace"}}"#)
+        StubServer.routes["GET /api/data"] = .init(200, Self.shelfJSON(books: [("synced", "Synced")], updatedAt: "2026-01-01T00:00:00.000Z"))
+        try await engine.signIn(email: "a@test.local", password: "correct-horse-1")
+
+        let offer = try #require(engine.undoOffer)
+        #expect(offer.reason == "unsynced")
+        #expect(offer.books == 2)
+        #expect(engine.replacedCopy?.owner?.id == "u1")
+    }
+
+    @Test("the sign-in rule", arguments: [
+        // (register, local, serverHasShelf, serverBooks, otherOwner) -> action
+        (false, 133, true, 145, true, SyncEngine.SignInAction.switchShelf),
+        (false, 133, false, 0, true, .switchShelf),
+        (true, 133, false, 0, true, .switchShelf),
+        (false, 20, true, 145, false, .ask),
+        (false, 20, true, 0, false, .seed),
+        (false, 20, false, 0, false, .seed),
+        (true, 20, false, 0, false, .seed),
+        (false, 0, true, 145, false, .adopt),
+        (false, 0, false, 0, false, .none),
+    ])
+    func signInRule(_ c: (Bool, Int, Bool, Int, Bool, SyncEngine.SignInAction)) {
+        #expect(SyncEngine.signInAction(isRegister: c.0, localBooks: c.1, serverHasShelf: c.2, serverBooks: c.3, otherOwner: c.4) == c.5)
+    }
+
+    @Test("uploading this device's copy over the account keeps the account's here first")
+    func uploadKeepsAccountCopy() async throws {
+        let (engine, store, _, _) = Self.makeEngine(localBooks: [Fixture.book(id: "l", title: "On This Phone")], signedIn: false)
+        StubServer.routes["POST /api/login"] = .init(200, #"{"token":"t","user":{"id":"u1","email":"a@test.local","fullName":"Ada Lovelace"}}"#)
+        StubServer.routes["GET /api/data"] = .init(200, Self.shelfJSON(books: [("s", "In The Account")], updatedAt: "2026-05-01T00:00:00.000Z"))
+        StubServer.routes["PUT /api/data"] = .init(200, #"{"ok":true,"updatedAt":"2026-06-01T00:00:00.000Z"}"#)
+        try await engine.signIn(email: "a@test.local", password: "correct-horse-1")
+
+        await engine.resolve(useServer: false)
+
+        let kept = try #require(engine.replacedCopy)
+        #expect(kept.reason == "account")
+        #expect(kept.books == 1)
+        #expect(engine.undoOffer != nil)
+        // Undo brings the account's shelf back here, and it syncs up again.
+        await engine.restoreReplaced()
+        #expect(store.state.books.map(\.title) == ["In The Account"])
+    }
+
+    @Test("wrong account: signing out from the question changes nothing")
+    func abandonSignInRestores() async throws {
+        let (engine, store, _, tokens) = Self.makeEngine(localBooks: [Fixture.book(id: "l", title: "On This Phone")], signedIn: false)
+        StubServer.routes["POST /api/login"] = .init(200, #"{"token":"t","user":{"id":"u1","email":"a@test.local","fullName":"Ada Lovelace"}}"#)
+        StubServer.routes["GET /api/data"] = .init(200, Self.shelfJSON(books: [("s", "In The Account")], updatedAt: "2026-05-01T00:00:00.000Z"))
+        StubServer.routes["POST /api/logout"] = .init(200, #"{"ok":true}"#)
+        try await engine.signIn(email: "a@test.local", password: "correct-horse-1")
+        #expect(engine.pendingConflict != nil)
+
+        await engine.abandonSignIn()
+
+        #expect(engine.pendingConflict == nil)
+        #expect(!engine.isSignedIn)
+        #expect(tokens.read() == nil)
+        #expect(store.state.books.map(\.title) == ["On This Phone"])
+        #expect(StubServer.requests("/api/data").allSatisfy { $0.method != "PUT" })
+    }
+
+    @Test("no automatic sync while the sign-in question is open")
+    func noSyncWhileAsking() async throws {
+        let (engine, _, _, _) = Self.makeEngine(localBooks: [Fixture.book(id: "l", title: "On This Phone")], signedIn: false)
+        StubServer.routes["POST /api/login"] = .init(200, #"{"token":"t","user":{"id":"u1","email":"a@test.local","fullName":"Ada Lovelace"}}"#)
+        StubServer.routes["GET /api/data"] = .init(200, Self.shelfJSON(books: [("s", "In The Account")], updatedAt: "2026-05-01T00:00:00.000Z"))
+        try await engine.signIn(email: "a@test.local", password: "correct-horse-1")
+        let calls = StubServer.requests("/api/data").count
+
+        await engine.pull()
+        let pushed = try await engine.push(force: false)
+
+        #expect(!pushed)
+        #expect(StubServer.requests("/api/data").count == calls)
         #expect(engine.pendingConflict?.origin == .signIn)
-        #expect(defaults.string(forKey: "enkelas-sync-base") == nil)
     }
 
     @Test("a session that lapsed before the marker existed is still recognised")
@@ -435,7 +530,7 @@ struct SyncTests {
         let store = BookshelfStore(storage: .inMemory())
         store.commit { $0.books = [Fixture.book(id: "b1")] }
 
-        let engine = SyncEngine(store: store, client: SyncClient(), tokens: .inMemory(), defaults: defaults, replacedStorage: .inMemory())
+        let engine = SyncEngine(store: store, client: SyncClient(), tokens: .inMemory(), defaults: defaults, replacedStorage: .inMemory(), asideStorage: .inMemory())
 
         #expect(engine.status == .needsLogin)
         #expect(engine.signedOutAccount?.email == "")
@@ -444,7 +539,7 @@ struct SyncTests {
         engine.stayLocal()
         #expect(engine.signedOutAccount == nil)
         #expect(engine.status == .signedOut)
-        let relaunched = SyncEngine(store: store, client: SyncClient(), tokens: .inMemory(), defaults: defaults, replacedStorage: .inMemory())
+        let relaunched = SyncEngine(store: store, client: SyncClient(), tokens: .inMemory(), defaults: defaults, replacedStorage: .inMemory(), asideStorage: .inMemory())
         #expect(relaunched.signedOutAccount == nil)
     }
 
@@ -463,7 +558,7 @@ struct SyncTests {
 
         await engine.signOut()
         store.commit { $0.books = [Fixture.book(id: "local-again")] }
-        let relaunched = SyncEngine(store: store, client: SyncClient(), tokens: tokens, defaults: defaults, replacedStorage: .inMemory())
+        let relaunched = SyncEngine(store: store, client: SyncClient(), tokens: tokens, defaults: defaults, replacedStorage: .inMemory(), asideStorage: .inMemory())
 
         #expect(relaunched.signedOutAccount == nil)
         #expect(relaunched.status == .signedOut)
@@ -482,7 +577,7 @@ struct SyncTests {
         let store = BookshelfStore(storage: .inMemory())
         store.commit { $0.books = [Fixture.book(id: "b1")] }
 
-        let launched = SyncEngine(store: store, client: SyncClient(), tokens: tokens, defaults: defaults, replacedStorage: .inMemory())
+        let launched = SyncEngine(store: store, client: SyncClient(), tokens: tokens, defaults: defaults, replacedStorage: .inMemory(), asideStorage: .inMemory())
 
         #expect(launched.status == .needsLogin)
         #expect(launched.signedOutAccount?.id == "u1")

@@ -57,7 +57,11 @@ struct BookshelfApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
+            // Signed out, the login screen is the whole app: no change can be
+            // made without an account to sync it to (see LoginScreen).
+            Group {
+                if sync.isSignedIn { RootView() } else { LoginScreen() }
+            }
                 .environment(store)
                 .environment(sync)
                 .environment(epubs)

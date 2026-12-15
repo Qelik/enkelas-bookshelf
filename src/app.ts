@@ -58,15 +58,19 @@ const LASTSYNC_KEY = "enkelas-bookshelf-lastsync";
 const LASTEXPORT_KEY = "enkelas-last-export";
 const BACKUPNAG_KEY = "enkelas-backup-nag";
 const CONFLICTLOG_KEY = "enkelas-conflict-log";
-// Who was signed in when the session expired. Survives reloads so the "you're
-// signed out" banner doesn't vanish on the next launch, and lets the next
-// sign-in tell "the same person coming back" from "someone else".
+// Who was signed in when the session expired. Survives reloads so the login
+// screen can name the account, and lets the next sign-in tell "the same person
+// coming back" from "someone else".
 const SIGNEDOUT_KEY = "enkelas-bookshelf-signedout";
-// This device's copy, saved just before a sync replaced it while it still had
-// changes the account didn't — the undo for picking the wrong side.
+// The copy a sync or a sign-in replaced — this device's, or the account's when
+// this device's was uploaded over it. The undo for picking the wrong side, and
+// the reason nothing is ever overwritten without a way back.
 const REPLACED_KEY = "enkelas-bookshelf-replaced";
+// Another account's unsynced changes, set aside when someone else signed in on
+// this device. Offered back only to that account; never mixed into another.
+const ASIDE_KEY = "enkelas-bookshelf-aside";
 const SCHEMA_VERSION = 1;
-const APP_VERSION = "2026.12.15a"; // bump alongside the sw.js CACHE version on each release
+const APP_VERSION = "2026.12.15b"; // bump alongside the sw.js CACHE version on each release
 const DAY = 86400000;
 // URL of the Cloudflare sync worker. Empty = no accounts/sync (app stays fully local).
 // Set after deploy; a per-device override can be set via localStorage "enkelas-sync-api".
@@ -508,9 +512,10 @@ async function persist() {
     }
   }
 }
-// `background` marks housekeeping nobody asked for (the cover backfill): it syncs
-// like any change, but it never asks a signed-out person to sign in.
-function commit(opts?: { background?: boolean }) { state.updatedAt = new Date().toISOString(); invalidateDerived(); render(); persist(); schedulePush(!!(opts && opts.background)); }
+// Every change is saved here and sent to the account straight away. Signed out
+// there is nothing to change: the login screen covers the app (renderGate). The
+// options bag is kept for callers that mark housekeeping (the cover backfill).
+function commit(_opts?: { background?: boolean }) { state.updatedAt = new Date().toISOString(); invalidateDerived(); render(); persist(); schedulePush(); }
 
 // ---------------------------------------------------------------------------
 // Theme
@@ -532,16 +537,18 @@ function toggleTheme() {
 // ---------------------------------------------------------------------------
 let auth: Auth | null = loadAuth();
 let pushTimer: ReturnType<typeof setTimeout> | null = null;
-// The sign-in ask after a signed-out change (askToSignIn): whether it has been
-// put this app-open, and the timer of one waiting for the screen to be free.
-let signInAsked = false;
-let signInAskTimer: ReturnType<typeof setTimeout> | null = null;
 let authMode: "login" | "register" = "login";
-let lastPushAt = 0, lastPullAt = 0;
-// Free Workers KV tier is tight on writes (~1k/day). Coalesce cloud writes so
-// the eReader's per-minute session logging + rapid edits don't each cost a write.
-const PUSH_MIN_MS = 120000; // ≥2 min between cloud writes
+let lastPullAt = 0;
+// Every change syncs right away. The short delay only folds a burst (a drag
+// that commits per step, a multi-field save) into one write; it is not a quota
+// throttle. Workers KV's free tier is ~1k writes/day, so heavy eReader use (one
+// write a minute while reading) is what to watch on the Cloudflare dashboard.
+const PUSH_DELAY_MS = 400;
 const PULL_MIN_MS = 60000;  // ≥1 min between automatic pulls
+// Pushes run one at a time. Two in flight would both carry the same base, and
+// the second would come back as a 409 against this device's own first write —
+// a "changed on another device" question about nothing.
+let pushChain: Promise<unknown> = Promise.resolve();
 function isDirty() { return (state.updatedAt || "") > (loadSyncBase() || ""); }
 
 function syncEnabled() { return !!SYNC_API; }
@@ -574,10 +581,49 @@ function tokenExpired(token: string) {
 function looksLikeLapsedSession(signedIn: boolean, hasMarker: boolean, lastSync: string | null, books: number) {
   return !signedIn && !hasMarker && !!lastSync && books > 0;
 }
-type ReplacedCopy = { at: string; reason: string; books: number; state: AppState };
+// `owner` is the account the copy belongs to. Copies from before it existed have
+// none and count as the current account's, which is what they always were.
+type ReplacedCopy = { at: string; reason: string; books: number; state: AppState; owner?: AuthUser | null };
 function loadReplaced(): ReplacedCopy | null { try { return JSON.parse(localStorage.getItem(REPLACED_KEY) || "null") || null; } catch (e: any) { return null; } }
 function saveReplaced(r: ReplacedCopy | null) {
   try { r ? localStorage.setItem(REPLACED_KEY, JSON.stringify(r)) : localStorage.removeItem(REPLACED_KEY); return true; } catch (e: any) { return false; }
+}
+/** The kept copy, but only when it's the signed-in account's to restore. */
+function ownReplaced(): ReplacedCopy | null {
+  const r = loadReplaced();
+  return r && (!r.owner || !auth || sameAccount(r.owner, auth.user)) ? r : null;
+}
+function keepAside(reason: string, kept: AppState, owner: AuthUser | null) {
+  return kept.books.length ? saveReplaced({ at: new Date().toISOString(), reason, books: kept.books.length, state: kept, owner }) : false;
+}
+function loadAside(): ReplacedCopy | null { try { return JSON.parse(localStorage.getItem(ASIDE_KEY) || "null") || null; } catch (e: any) { return null; } }
+function saveAside(r: ReplacedCopy | null) {
+  try { r ? localStorage.setItem(ASIDE_KEY, JSON.stringify(r)) : localStorage.removeItem(ASIDE_KEY); return true; } catch (e: any) { return false; }
+}
+/**
+ * What a sign-in does with the shelf already on this device. Pure, so the rule
+ * is tested rather than remembered. The incident it exists for: a phone holding
+ * one person's shelf signed into another person's account, and one press of
+ * Cancel uploaded the first shelf over the second.
+ *
+ * - "switch": the books here belong to a DIFFERENT account. They never go into
+ *   this one; this device takes this account's shelf (or a blank one).
+ * - "seed": the account has no books, and the ones here are nobody else's.
+ * - "adopt": nothing here, so take the account's shelf.
+ * - "ask": both have books and neither obviously wins. The person picks, and
+ *   whichever side loses is kept on this device first.
+ */
+type SignInAction = "switch" | "seed" | "adopt" | "none" | "ask";
+function signInAction(o: { mode: "login" | "register"; localBooks: number; serverHasShelf: boolean; serverBooks: number; otherOwner: boolean }): SignInAction {
+  if (o.localBooks === 0) return o.serverHasShelf ? "adopt" : "none";
+  if (o.otherOwner) return "switch";
+  if (o.mode === "register" || !o.serverHasShelf || o.serverBooks === 0) return "seed";
+  return "ask";
+}
+/** How many of this device's books taking `incoming` would remove. */
+function droppedBooks(local: AppState, incoming: { books?: { id: string }[] } | null) {
+  const ids = new Set(((incoming && incoming.books) || []).map((b) => b.id));
+  return local.books.filter((b) => !ids.has(b.id)).length;
 }
 
 // Sync status surfaced in the header + Settings: idle | syncing | offline | error | needslogin
@@ -649,21 +695,36 @@ async function doAuth(mode: string, creds: { email: string; fullName?: string; p
     : { email: creds.email, password: creds.password };
   const { res, data } = await apiFetch(path, { method: "POST", body: JSON.stringify(body) });
   if (!res.ok) throw new Error((data && data.error) || "Something went wrong. Please try again.");
-  const resumed = beginSession(data);
-  return { user: data.user as AuthUser, resumed };
+  const { resumed, prev } = beginSession(data);
+  return { user: data.user as AuthUser, resumed, prev };
 }
 /**
- * Store a new session. Returns true when it's the same account whose session
- * expired on this device: then the sync base is still valid, and the next sync
- * can tell exactly what changed on each side instead of asking which to keep.
+ * What this device was before a sign-in: whose shelf it holds, the version it
+ * last agreed on with that account, and whether it has changes that account
+ * never received. Captured BEFORE the new session clears any of it, because the
+ * sign-in decision (and "wrong account — sign out") needs all three.
  */
-function beginSession(data: { token: string; user: AuthUser }) {
-  const resumed = sameAccount(loadSignedOut(), data.user) && !!loadSyncBase();
+type PrevSession = { owner: AuthUser | null; base: string | null; dirty: boolean };
+// True from a fresh sign-in until afterSignIn has settled which shelf this
+// device holds. Until then there is no sync base, so an automatic pull or push
+// would meet the account's shelf as a 409 and ask a second, wrong question
+// ("changed on another device") on top of the sign-in one.
+let reconciling = false;
+/**
+ * Store a new session. `resumed` is true when it's the same account whose
+ * session expired on this device: then the sync base is still valid, and the
+ * next sync can tell exactly what changed on each side instead of asking.
+ */
+function beginSession(data: { token: string; user: AuthUser }): { resumed: boolean; prev: PrevSession } {
+  const prev: PrevSession = { owner: loadSignedOut(), base: loadSyncBase(), dirty: isDirty() };
+  const resumed = sameAccount(prev.owner, data.user) && !!prev.base;
+  reconciling = !resumed;
+  clearTimeout(pushTimer!);
   saveAuth({ token: data.token, user: data.user });
   if (!resumed) saveSyncBase(null);
   saveSignedOut(null);
-  renderSignedOutBanner();
-  return resumed;
+  renderAccount();
+  return { resumed, prev };
 }
 
 // ---------------------------------------------------------------------------
@@ -716,14 +777,24 @@ function renderStrength(prefix: string, password: string) {
 }
 
 // Replace local state with the account's copy. If this device still holds
-// changes the account never received, they're kept aside first and offered back
-// — a sync must never be the thing that quietly loses a week of reading.
+// changes the account never received, OR the account's copy would take away
+// books this device has, this device's copy is kept first — a sync must never
+// be the thing that quietly loses a shelf. (That second case is the one where
+// someone else's device force-uploaded over the account: without it, the next
+// open here would have dropped the only remaining copy without a trace.)
+// Only unsynced changes get the Undo toast; a big drop is kept silently and
+// offered in Settings, since an ordinary delete elsewhere shouldn't nag.
 function adoptServer(blob: any, updatedAt?: string | null, reason = "sync") {
-  if (state.books.length && isDirty() && JSON.stringify(normalize(blob)) !== JSON.stringify(state)) {
-    const kept = saveReplaced({ at: new Date().toISOString(), reason, books: state.books.length, state });
-    if (kept) toastAction("🛟", "Account copy loaded", "This device's " + state.books.length + " book" + (state.books.length === 1 ? " was" : "s were") + " saved first.", "Undo", () => restoreReplaced(false));
+  const incoming = normalize(blob);
+  const dirty = isDirty();
+  if (state.books.length && (dirty || droppedBooks(state, incoming) >= 3) && !sameShelf(state, incoming)) {
+    const kept = keepAside(reason, state, auth ? auth.user : null);
+    if (kept && dirty) toastAction("🛟", "Account copy loaded", "This device's " + state.books.length + " book" + (state.books.length === 1 ? " was" : "s were") + " saved first.", "Undo", () => restoreReplaced(false));
   }
-  state = normalize(blob);
+  replaceLocal(incoming, updatedAt);
+}
+function replaceLocal(next: AppState, updatedAt?: string | null) {
+  state = next;
   invalidateDerived(); // computeBadges below must see the adopted books, not the old cache
   if (updatedAt) state.updatedAt = updatedAt;
   saveSyncBase(updatedAt || null);
@@ -731,60 +802,151 @@ function adoptServer(blob: any, updatedAt?: string | null, reason = "sync") {
   persist();
   render();
 }
+/** Same books and settings, whatever the timestamps say. */
+function sameShelf(a: AppState, b: AppState) {
+  return JSON.stringify(Object.assign({}, a, { updatedAt: "" })) === JSON.stringify(Object.assign({}, b, { updatedAt: "" }));
+}
 
-// After sign-in, reconcile this device's data with the account.
-async function afterSignIn(mode: string) {
+// After sign-in, reconcile this device's shelf with the account. See
+// signInAction for the rule; the short version is that another account's books
+// never go into this one, and whatever gets replaced is kept on this device.
+async function afterSignIn(mode: "login" | "register" | "resume", prev?: PrevSession) {
   try {
     // The same account coming back after its session expired: the sync base
     // still says which version both sides last agreed on, so an ordinary sync
     // can merge it — only a real two-sided conflict needs a question.
-    if (mode === "resume") { await pullData(); return; }
-    const { data } = await apiFetch("/api/data", { method: "GET" });
+    if (mode === "resume") { await pullData(); offerAside(); return; }
+    const { res, data } = await apiFetch("/api/data", { method: "GET" });
+    if (res.status === 401) { expiredDuringSync(); return; }
+    if (!res.ok || !auth) return;
     const serverBlob = data && data.blob;
-    const localHasBooks = state.books.length > 0;
-    if (mode === "register") {
-      await pushData(true);
-    } else if (serverBlob && !localHasBooks) {
-      adoptServer(serverBlob, data.updatedAt);
-    } else if (serverBlob && localHasBooks) {
-      const theirs = (serverBlob.books || []).length;
-      const useServer = confirm("This account already has a saved bookshelf.\n\nThis device: " + state.books.length + " book" + (state.books.length === 1 ? "" : "s") + ". Account: " + theirs + " book" + (theirs === 1 ? "" : "s") + ".\n\nOK = load your account's books here (this device's copy is saved first, so you can undo).\nCancel = keep this device's books and upload them to the account.");
-      logConflict("sign-in", useServer ? "kept the account's copy" : "kept this device's copy");
-      if (useServer) adoptServer(serverBlob, data.updatedAt, "sign-in"); else await pushData(true);
-    } else {
-      await pushData(true);
-    }
+    const owner = prev ? prev.owner : null;
+    // The marker for a session that lapsed before markers existed has no email
+    // and no id: whose books those are is unknown, so that device gets asked.
+    const otherOwner = !!owner && !!(owner.id || owner.email) && !sameAccount(owner, auth.user);
+    const action = signInAction({
+      mode, localBooks: state.books.length, otherOwner,
+      serverHasShelf: !!serverBlob, serverBooks: serverBlob ? (serverBlob.books || []).length : 0,
+    });
+    if (action === "adopt") adoptServer(serverBlob, data.updatedAt, "sign-in");
+    else if (action === "seed") await pushData(true);
+    else if (action === "switch") switchShelf(owner!, !!(prev && prev.dirty), serverBlob, data.updatedAt);
+    else if (action === "ask") { await askSignInChoice(serverBlob, data.updatedAt, prev || null); if (!auth) return; }
+    offerAside();
   } catch (e: any) { /* offline; will sync on next change/load */ }
   finally {
+    reconciling = false;
     renderAccount();
     renderStorageStatus();
-    maybePendingClubJoin(); // an invite link may have been waiting on this sign-in
+    if (auth) maybePendingClubJoin(); // an invite link may have been waiting on this sign-in
   }
 }
+function accountFirstName(u: AuthUser | null | undefined) { return ((u && u.fullName) || "").trim().split(/\s+/)[0] || (u && u.email) || "this account"; }
+// This device held another account's shelf. It leaves; this account's arrives.
+// Changes the other account never received are set aside for when it signs in
+// here again, and offered only to it.
+function switchShelf(owner: AuthUser, dirty: boolean, serverBlob: any, updatedAt: string | null) {
+  const books = state.books.length;
+  if (dirty) saveAside({ at: new Date().toISOString(), reason: "other-account", books, state, owner });
+  // A kept copy from before copies had owners is the previous account's too.
+  const r = loadReplaced();
+  if (r && !r.owner) saveReplaced(Object.assign({}, r, { owner }));
+  forgetPersonalCaches();
+  replaceLocal(serverBlob ? normalize(serverBlob) : defaultState(), serverBlob ? updatedAt : null);
+  const who = owner.email || "the previous account";
+  logConflict("sign-in", "switched account; left " + who + "'s " + books + " books out of it");
+  toast("🔀", "Signed in as " + accountFirstName(auth && auth.user),
+    dirty ? "The " + books + " books here were " + who + "'s. Their unsynced changes are kept on this device for when they sign in again."
+          : "The " + books + " books here were " + who + "'s, and they're safe in that account.");
+}
+// The account's books have been waiting here since someone else signed in on
+// this device: hand them back as the kept copy, with a way to restore it.
+function offerAside() {
+  const a = loadAside();
+  if (!a || !auth || !a.owner || !sameAccount(a.owner, auth.user)) return;
+  saveAside(null);
+  saveReplaced(Object.assign({}, a, { reason: "unsynced" }));
+  toastAction("🛟", "Unsynced changes found", "This device kept " + a.books + " book" + (a.books === 1 ? "" : "s") + " from your last session that never reached your account.", "Restore", () => restoreReplaced(false));
+}
+// Both sides have books. Every option says what it does to which shelf, and
+// whichever shelf loses is kept on this device first. No OK/Cancel: Cancel is
+// how a mistaken sign-in once uploaded one person's shelf over another's.
+async function askSignInChoice(serverBlob: any, updatedAt: string | null, prev: PrevSession | null) {
+  const mine = state.books.length, theirs = (serverBlob.books || []).length;
+  const me = auth!.user;
+  const pl = (n: number) => n + " book" + (n === 1 ? "" : "s");
+  const pick = await askChoice(
+    "This account already has books",
+    "You signed in as " + me.email + ". Its shelf has " + pl(theirs) + "; this device has " + pl(mine) + " that aren't in it.",
+    [
+      { id: "account", primary: true, label: "Use " + accountFirstName(me) + "'s " + pl(theirs), detail: "This device's " + pl(mine) + " are kept here, so you can switch back." },
+      { id: "device", label: "Upload this device's " + pl(mine) + " instead", detail: "Replaces the account's " + pl(theirs) + ". They're kept on this device, so you can undo." },
+      { id: "abort", label: "Wrong account? Sign out", detail: "Nothing changes on this device or in the account." },
+    ]);
+  if (pick === "abort") { await abandonSignIn(prev); return; }
+  if (pick === "account") {
+    logConflict("sign-in", "kept the account's copy");
+    adoptServer(serverBlob, updatedAt, "sign-in");
+    return;
+  }
+  logConflict("sign-in", "uploaded this device's copy; kept the account's here");
+  keepAside("account", normalize(serverBlob), me);
+  if (await pushData(true)) toastAction("🛟", "Uploaded this device's books", "The account's " + pl(theirs) + " were saved on this device first.", "Undo", () => restoreReplaced(false));
+}
+// Undo a sign-in that hasn't changed anything yet: end the session and put the
+// device back exactly as it was, signed out with its own shelf and sync base.
+async function abandonSignIn(prev: PrevSession | null) {
+  clearTimeout(pushTimer!);
+  if (auth) await Promise.race([apiFetch("/api/logout", { method: "POST" }).catch(() => null), sleep(4000)]);
+  saveAuth(null);
+  saveSignedOut(prev ? prev.owner : null);
+  saveSyncBase(prev ? prev.base : null);
+  renderAccount();
+  toast("👋", "Signed out", "Nothing was changed.");
+}
 
-function schedulePush(background = false) {
-  if (syncEnabled() && !auth) { if (!background) askToSignIn(); return; }
+function schedulePush() {
   if (!syncEnabled() || !auth) return;
   clearTimeout(pushTimer!);
-  const since = Date.now() - lastPushAt;
-  pushTimer = setTimeout(() => pushData(false), since >= PUSH_MIN_MS ? 1200 : (PUSH_MIN_MS - since));
+  pushTimer = setTimeout(() => { pushTimer = null; pushData(false); }, PUSH_DELAY_MS);
 }
 // Resolves true when the account now holds this device's latest data
 // (or a consciously chosen version) — logout uses this before wiping.
-async function pushData(force: boolean) {
+// Queued behind any push already in flight; see pushChain.
+function pushData(force: boolean): Promise<boolean> {
+  const run = pushChain.then(() => pushNow(force));
+  pushChain = run.catch(() => false);
+  return run;
+}
+async function pushNow(force: boolean): Promise<boolean> {
   if (!syncEnabled() || !auth) return false;
+  // Mid sign-in only the sign-in's own (forced) writes go out; see reconciling.
+  if (reconciling && !force) return false;
+  // Queued behind a push that already carried this change: nothing new to send.
+  if (!force && !isDirty()) return true;
   setSyncStatus("syncing");
-  lastPushAt = Date.now();
+  const sentAs = auth.user; // a renewed token is the same session; a different user is not
   const body: { blob: AppState; updatedAt: string; force?: boolean; baseUpdatedAt?: string | null } = { blob: state, updatedAt: state.updatedAt };
   if (force) body.force = true; else body.baseUpdatedAt = loadSyncBase();
   try {
     const { res, data } = await apiFetch("/api/data", { method: "PUT", body: JSON.stringify(body) });
     if (res.status === 401) { expiredDuringSync(); return false; }
     if (res.status === 409 && data && data.blob) {
-      const useServer = confirm("Your bookshelf was changed on another device, and this one has changes too.\n\nOK = use that newer version here (this device's copy is saved first, so you can undo).\nCancel = overwrite it with this device's version.");
-      logConflict("sync push", useServer ? "took the other device's newer copy" : "overwrote with this device's copy");
-      if (useServer) { adoptServer(data.blob, data.updatedAt, "sync"); markSynced(); setSyncStatus("idle"); return true; }
-      return pushData(true);
+      const pick = await askChoice(
+        "Changed on another device too",
+        "Your bookshelf was changed on another device while this one had changes of its own.",
+        [
+          { id: "server", primary: true, label: "Use the other device's version", detail: "This device's copy is kept here, so you can switch back." },
+          { id: "device", label: "Keep this device's version", detail: "Replaces the other version. It's kept on this device, so you can undo." },
+        ]);
+      // Answered after the session ended or changed hands: moot, change nothing.
+      if (!auth || !sameAccount(auth.user, sentAs)) return false;
+      logConflict("sync push", pick === "server" ? "took the other device's newer copy" : "overwrote with this device's copy; kept the other here");
+      if (pick === "server") { adoptServer(data.blob, data.updatedAt, "sync"); markSynced(); setSyncStatus("idle"); return true; }
+      keepAside("other-device", normalize(data.blob), auth.user);
+      const ok = await pushNow(true); // not pushData: this IS the queue's current turn
+      if (ok) toastAction("🛟", "Kept this device's version", "The other version was saved on this device first.", "Undo", () => restoreReplaced(false));
+      return ok;
     }
     if (res.ok && data) { saveSyncBase(data.updatedAt); markSynced(); setSyncStatus("idle"); return true; }
     setSyncStatus("error");
@@ -792,7 +954,7 @@ async function pushData(force: boolean) {
   } catch (e: any) { setSyncStatus(navigator.onLine === false ? "offline" : "error"); return false; /* saved locally; retries on next change */ }
 }
 async function pullData() {
-  if (!syncEnabled() || !auth) return;
+  if (!syncEnabled() || !auth || reconciling) return;
   setSyncStatus("syncing");
   lastPullAt = Date.now();
   try {
@@ -846,14 +1008,16 @@ function handleAuthExpired() {
   saveAuth(null);
   renderAccount();
   setSyncStatus("needslogin");
-  toast("🔑", "Please sign in again", "Your session expired. Your changes are safe on this device.");
+  toast("🔑", "Please log in again", "Your session ended. Anything you changed on this device is kept and syncs once you're back.");
 }
-// A sync just found the session over. If it was carrying changes, those are the
-// changes the sign-in ask is for: without this, the session someone just logged
-// would get only the toast and the banner.
-function expiredDuringSync() {
-  handleAuthExpired();
-  if (isDirty()) askToSignIn();
+// A sync just found the session over. The login screen takes over at once, so
+// nothing more can be changed until the account is back.
+function expiredDuringSync() { handleAuthExpired(); }
+// Per-person caches that must not outlive the person on this device.
+function forgetPersonalCaches() {
+  // What she waved away says something about her taste; it goes with her too.
+  try { localStorage.removeItem(DISCOVER_DISMISSED_KEY); localStorage.removeItem(DISCOVER_CACHE_KEY); } catch (e: any) { /* ignore */ }
+  discoverCache = null; lastDiscoverPicks = [];
 }
 // Signing out is a privacy boundary: back the data up to the account,
 // then leave this device as a blank shelf (nothing of the previous user).
@@ -870,14 +1034,14 @@ async function logout() {
   saveAuth(null);
   saveSyncBase(null);
   saveSignedOut(null);
-  saveReplaced(null); // a copy of this person's shelf — it goes with them
+  // A copy of this person's shelf goes with them. Another account's set-aside
+  // changes stay: they're waiting for THAT person to sign in here again.
+  if (ownReplaced()) saveReplaced(null);
   // A deliberate sign-out isn't a lapsed session; without this, looksLikeLapsedSession
   // would call it one the moment books were added here again.
   try { localStorage.removeItem(LASTSYNC_KEY); } catch (e: any) { /* ignore */ }
   try { localStorage.removeItem(STORAGE_KEY); } catch (e: any) { /* ignore */ }
-  // What she waved away says something about her taste; it goes with her too.
-  try { localStorage.removeItem(DISCOVER_DISMISSED_KEY); localStorage.removeItem(DISCOVER_CACHE_KEY); } catch (e: any) { /* ignore */ }
-  discoverCache = null; lastDiscoverPicks = [];
+  forgetPersonalCaches();
   state = loadState(); // fresh, empty shelf
   invalidateDerived();
   fileHandle = null;
@@ -889,24 +1053,49 @@ async function logout() {
   render();
   renderAccount();
   renderStorageStatus();
-  toast("👋", "Signed out", "This device is a blank shelf now — sign in to bring your books back.");
+  toast("👋", "Signed out", "Your books are safe in your account. Log in to bring them back.");
 }
 
-function openAuthModal(mode: "login" | "register", why = "") {
-  // However it was opened, sign-in has now been put to them: a change queued
-  // behind it mustn't open a second one the moment they press Cancel.
-  signInAsked = true;
-  if (signInAskTimer) { clearTimeout(signInAskTimer); signInAskTimer = null; }
+// ---- the login screen --------------------------------------------------------
+// Signed out, the login screen IS the app: a full page, not a popup over a shelf
+// that can still be edited. Every change needs an account, so there's no
+// signed-out shelf to protect or to sync later — and no way for a mistaken
+// sign-in to carry one person's local changes into somebody else's account.
+let gateShownBefore = false;
+function renderGate() {
+  const gate = document.getElementById("auth-gate");
+  if (!gate) return;
+  const gated = syncEnabled() && !auth;
+  const opening = gated && gate.hidden;
+  gate.hidden = !gated;
+  document.body.classList.toggle("gated", gated);
+  // Covered isn't enough: keyboard focus and screen readers would still reach
+  // the app behind it. Modals and toasts stay live (forgot-password, notices).
+  Array.from(document.body.children).forEach((el) => {
+    if (el === gate || el.classList.contains("modal-backdrop") || el.classList.contains("toast-stack") || el.tagName === "SCRIPT") return;
+    (el as HTMLElement).inert = gated;
+  });
+  if (!opening) return;
+  // Signed out mid-use: nothing open behind the screen may keep a half-made
+  // change. (Not at launch, where a password-reset link may have just opened.)
+  if (gateShownBefore) closeModals();
+  gateShownBefore = true;
+  const prev = loadSignedOut();
+  openAuthGate("login", prev
+    ? "Your session" + (prev.email ? " for " + prev.email : "") + " ended. Log in again to keep going — anything you changed on this device is kept."
+    : "");
+}
+function openAuthGate(mode: "login" | "register", why = "") {
+  if (!syncEnabled() || auth) return;
   $("#auth-why").textContent = why;
   setAuthMode(mode || "login");
   clearPasswordFields("#auth-form");
   const prev = loadSignedOut();
   $<HTMLInputElement>("#auth-name").value = ""; $<HTMLInputElement>("#auth-email").value = (mode !== "register" && prev && prev.email) || ""; $("#auth-error").textContent = "";
-  showModal("auth-modal");
   // Only offer "Forgot your password?" once we know the server can actually
   // send the email — a link that never arrives is worse than no link.
   serverCaps().then((caps) => { const b = $("#auth-forgot"); if (b) b.hidden = authMode !== "login" || !caps.passwordReset; });
-  setTimeout(() => $<HTMLInputElement>($<HTMLInputElement>("#auth-email").value ? "#auth-password" : "#auth-email").focus(), 50);
+  setTimeout(() => { const f = $<HTMLInputElement>($<HTMLInputElement>("#auth-email").value ? "#auth-password" : "#auth-email"); if (f && !document.querySelector(".modal-backdrop:not([hidden])")) f.focus(); }, 50);
 }
 function setAuthMode(mode: "login" | "register") {
   authMode = mode;
@@ -919,7 +1108,7 @@ function setAuthMode(mode: "login" | "register") {
   $("#auth-terms").hidden = mode !== "register";
   // "Sign in again" above a create-account form would be wrong.
   $("#auth-why").hidden = mode !== "login" || !$("#auth-why").textContent;
-  $("#auth-title").textContent = mode === "register" ? "Create your account" : "Log in";
+  $("#auth-title").textContent = mode === "register" ? "Create your account" : "Welcome back";
   $<HTMLButtonElement>("#auth-submit").textContent = mode === "register" ? "Create account" : "Log in";
   // Tells a password manager to offer a generated password rather than the one
   // it has on file — the wrong hint here is why people reuse passwords.
@@ -966,12 +1155,12 @@ async function onAuthSubmit(e: SubmitEvent) {
   }
   const submit = $<HTMLButtonElement>("#auth-submit"); submit.disabled = true;
   try {
-    const { user, resumed } = await doAuth(authMode, creds);
+    const { user, resumed, prev } = await doAuth(authMode, creds);
     const mode = authMode;
     clearPasswordFields("#auth-form");
     closeModals();
-    await afterSignIn(resumed ? "resume" : mode);
     toast("✅", mode === "register" ? "Account created" : "Signed in", user.fullName);
+    await afterSignIn(resumed ? "resume" : mode, prev);
   } catch (err2: any) {
     err.textContent = err2.message || "Something went wrong.";
   } finally { submit.disabled = false; }
@@ -1043,10 +1232,10 @@ async function onResetSubmit(e: SubmitEvent) {
     const { res, data } = await apiFetch("/api/password/reset", { method: "POST", body: JSON.stringify({ token: pendingResetToken, newPassword: pw }) });
     if (!res.ok) { err.textContent = (data && data.error) || "Something went wrong. Please try again."; return; }
     pendingResetToken = null;
-    const resumed = beginSession(data);
+    const { resumed, prev } = beginSession(data);
     clearPasswordFields("#reset-set-form");
     closeModals();
-    await afterSignIn(resumed ? "resume" : "login");
+    await afterSignIn(resumed ? "resume" : "login", prev);
     toast("🔑", "Password changed", "You're signed in on this device. Other devices need the new password.");
   } catch (e2: any) {
     err.textContent = "Couldn't reach the server. Check your connection and try again.";
@@ -1056,7 +1245,7 @@ async function onResetSubmit(e: SubmitEvent) {
 // ---- change password (signed in) --------------------------------------------
 function openPasswordModal() {
   closeAccountMenu();
-  if (!auth) { openAuthModal("login"); return; }
+  if (!auth) { openAuthGate("login"); return; }
   clearPasswordFields("#password-form");
   $("#password-error").textContent = "";
   showModal("password-modal");
@@ -1122,46 +1311,8 @@ function renderAccount() {
     btn.title = "Sign in to sync your books across devices";
   }
   closeAccountMenu();
-  renderSignedOutBanner();
+  renderGate();
 }
-// Shown for as long as a session has lapsed — not a toast that's gone before
-// anyone reads it. Someone who never signed in chose a local shelf and isn't
-// nagged; only a device that WAS syncing and silently stopped gets this.
-// "Not now" hides it until the app is next opened or brought back — a reminder
-// each time, never a wall (and never a trap for an account that no longer exists).
-let signedOutBannerDismissed = false;
-// A change made while the session is lapsed is saved here first, and THEN the
-// app asks for a sign-in, so the change reaches the account instead of piling
-// up behind a banner. Asking before saving would lose the session being logged
-// to a forgotten password or a dead connection. Once per app open: cancelling
-// means "not now", same as the banner's button, and the banner stays up. The
-// modal waits for whatever is open (a modal, the eReader, a focused field), so
-// it never lands on top of the reading it's asking about.
-function askToSignIn() {
-  const worthAsking = () => !auth && !signInAsked && !signedOutBannerDismissed && !!loadSignedOut();
-  if (signInAskTimer || !worthAsking()) return;
-  const tryOpen = () => {
-    signInAskTimer = null;
-    // Re-checked every round: meanwhile they may have signed in, said "Not
-    // now", opened sign-in themselves or chosen to keep this device local.
-    if (!worthAsking()) return;
-    // Offline, a sign-in can't succeed; the banner says enough until it's back.
-    if (navigator.onLine === false) { signInAskTimer = setTimeout(tryOpen, 5000); return; }
-    if (document.hidden || appIsBusy()) { signInAskTimer = setTimeout(tryOpen, 800); return; }
-    openAuthModal("login", "Saved on this device. Your session ended, so sign in again to sync it to your account.");
-  };
-  signInAskTimer = setTimeout(tryOpen, 400);
-}
-function renderSignedOutBanner() {
-  const el = document.getElementById("signedout-banner");
-  if (!el) return;
-  const prev = syncEnabled() && !auth && !signedOutBannerDismissed ? loadSignedOut() : null;
-  el.hidden = !prev;
-  if (!prev) return;
-  el.querySelector(".sob-text")!.innerHTML = "<strong>You're signed out</strong> of " + esc(prev.email || "your account")
-    + ". New changes are saved on this device only — sign in to sync them.";
-}
-
 // ---------------------------------------------------------------------------
 // Offline + persistent storage
 // ---------------------------------------------------------------------------
@@ -3829,14 +3980,9 @@ function renderSettings() {
       + '<button class="ghost" data-settings-action="password">🔑 Change password</button>'
       + '<button class="ghost danger" data-settings-action="signout">Sign out</button>';
   } else if (syncEnabled()) {
-    const prev = loadSignedOut();
-    acct.textContent = prev
-      ? (prev.email ? "Your session for " + prev.email + " expired." : "Your session expired.") + " Changes since then are saved only on this device — sign in to sync them."
-      : "Not signed in — your books are saved only on this device.";
-    actions.innerHTML = '<button class="primary" data-settings-action="signin">👤 Sign in to sync</button>'
-      // The way out of the reminder for someone who means to stay local — "Not now"
-      // only lasts until the app is next opened.
-      + (prev ? '<button class="ghost" data-settings-action="stay-local">Keep using this device without an account</button>' : "");
+    // Behind the login screen; only reachable for the instant before it shows.
+    acct.textContent = "Not signed in.";
+    actions.innerHTML = '<button class="primary" data-settings-action="signin">👤 Log in</button>';
   } else {
     acct.textContent = "Your books are saved locally on this device.";
     actions.innerHTML = "";
@@ -3864,8 +4010,8 @@ function renderBackupHealth() {
     `<div class="bh-row" id="bh-persist"><span>🔒</span><span>Checking storage protection…</span></div>`,
     `<div class="bh-row" id="bh-epubs" hidden><span>📕</span><span></span></div>`,
   ];
-  const replaced = loadReplaced();
-  if (replaced) rows.push(`<div class="bh-row warn"><span>↩️</span><span>This device's copy (${replaced.books} book${replaced.books === 1 ? "" : "s"}) was replaced ${replaced.reason === "restore" ? "when you restored an earlier one" : "by the account's"} ${esc(relTimeLong(replaced.at))}. <button class="linklike" data-settings-action="restore-replaced">Restore it</button> · <button class="linklike" data-settings-action="discard-replaced">Discard</button></span></div>`);
+  const replaced = ownReplaced();
+  if (replaced) rows.push(`<div class="bh-row warn"><span>↩️</span><span>${esc(replacedLabel(replaced))} ${esc(relTimeLong(replaced.at))}. <button class="linklike" data-settings-action="restore-replaced">Restore it</button> · <button class="linklike" data-settings-action="discard-replaced">Discard</button></span></div>`);
   box.innerHTML = rows.join("");
   if (navigator.storage && navigator.storage.persisted) {
     navigator.storage.persisted().then((p) => {
@@ -4093,7 +4239,7 @@ function markClubSeen(clubId: string) { try { const s = loadClubSeen(); s[clubId
 function openClubsShell() {
   closeAccountMenu();
   if (!syncEnabled()) { toast("ℹ️", "Clubs need an account", "This feature syncs with friends via your account."); return false; }
-  if (!auth) { closeModals(); openAuthModal("login"); toast("👤", "Sign in first", "Reading clubs sync with friends through your account."); return false; }
+  if (!auth) { closeModals(); openAuthGate("login"); toast("👤", "Sign in first", "Reading clubs sync with friends through your account."); return false; }
   currentClubId = null;
   showModal("clubs-modal");
   return true;
@@ -4400,7 +4546,7 @@ function populateCommunityCategoryFilter(recs: RecRow[]) {
 }
 async function voteRec(id: string, vote: number) {
   if (!id) return;
-  if (!auth) { closeModals(); openAuthModal("login"); toast("👤", "Sign in to vote", "Voting is tied to your account so everyone votes once."); return; }
+  if (!auth) { closeModals(); openAuthGate("login"); toast("👤", "Sign in to vote", "Voting is tied to your account so everyone votes once."); return; }
   // Optimistic: flip the local vote + tallies, redraw, then reconcile with the server.
   const r = (lastRecs || []).find((x) => x.id === id);
   if (r) {
@@ -4433,7 +4579,7 @@ function populateRecCategoryDatalist() {
 }
 function openRecommendModal(prefill?: { title?: string; author?: string; category?: string; isbn?: string; cover?: string }) {
   if (!syncEnabled()) { toast("ℹ️", "Needs an account", "Recommendations sync through your account."); return; }
-  if (!auth) { closeModals(); openAuthModal("login"); toast("👤", "Sign in first", "Recommending a book is tied to your account."); return; }
+  if (!auth) { closeModals(); openAuthGate("login"); toast("👤", "Sign in first", "Recommending a book is tied to your account."); return; }
   populateRecCategoryDatalist();
   $<HTMLInputElement>("#rec-title").value = (prefill && prefill.title) || "";
   $<HTMLInputElement>("#rec-author").value = (prefill && prefill.author) || "";
@@ -4522,13 +4668,22 @@ function toastAction(emoji: string, title: string, sub: string, label: string, f
 // Put back the copy adoptServer set aside. It becomes the newest version, so the
 // ordinary push that follows sends it to the account too. The toast's Undo skips
 // the question: it's one tap after the replace, and a restore is itself undoable.
+// What the kept copy is, in Settings' words; the time it was kept follows.
+function replacedLabel(r: ReplacedCopy) {
+  const n = r.books + " book" + (r.books === 1 ? "" : "s");
+  if (r.reason === "restore") return "The bookshelf you replaced by restoring an earlier one (" + n + ") was kept";
+  if (r.reason === "account") return "The account's copy (" + n + ") was replaced by this device's";
+  if (r.reason === "other-device") return "The other device's version (" + n + ") was replaced by this device's";
+  if (r.reason === "unsynced") return "Changes from your last session here (" + n + ") that never reached your account were kept";
+  return "This device's copy (" + n + ") was replaced by the account's";
+}
 function restoreReplaced(ask = true) {
-  const r = loadReplaced();
+  const r = ownReplaced();
   if (!r) return;
-  if (ask && !confirm("Restore this device's earlier bookshelf (" + r.books + " book" + (r.books === 1 ? "" : "s") + ")?\n\nIt replaces what's here now and syncs to your account. The version it replaces is saved, so you can switch back.")) return;
+  if (ask && !confirm("Restore this earlier bookshelf (" + r.books + " book" + (r.books === 1 ? "" : "s") + ")?\n\nIt replaces what's here now and syncs to your account. The version it replaces is kept, so you can switch back.")) return;
   const current = state;
   state = normalize(r.state);
-  saveReplaced(current.books.length ? { at: new Date().toISOString(), reason: "restore", books: current.books.length, state: current } : null);
+  keepAside("restore", current, auth ? auth.user : null) || saveReplaced(null);
   logConflict("restore", "brought back this device's earlier copy");
   invalidateDerived();
   knownBadges = new Set(computeBadges().filter((b) => b.unlocked).map((b) => b.id));
@@ -6228,12 +6383,46 @@ function wireStars(container: HTMLElement, onSet: (v: number) => void) {
 // Modal plumbing
 // ---------------------------------------------------------------------------
 function showModal(id: string) { $("#" + id).hidden = false; }
+type Choice = { id: string; label: string; detail?: string; primary?: boolean };
+let choiceQueue: Promise<unknown> = Promise.resolve();
+/**
+ * Ask with explicit, labelled answers — for anything that overwrites a shelf.
+ * Not confirm(): its OK/Cancel says nothing about which side gets replaced, and
+ * Cancel reads as "do nothing" when it meant "upload over the account". The
+ * modal can't be dismissed, so every way out is one of the stated answers.
+ */
+function askChoice(title: string, body: string, choices: Choice[]): Promise<string> {
+  const ask = () => new Promise<string>((resolve) => {
+    const modal = $("#choice-modal");
+    $("#choice-title").textContent = title;
+    $("#choice-body").textContent = body;
+    const list = $("#choice-list");
+    list.innerHTML = choices.map((c) =>
+      `<button type="button" class="choice-opt${c.primary ? " primary" : ""}" data-choice="${esc(c.id)}"><strong>${esc(c.label)}</strong>${c.detail ? `<span>${esc(c.detail)}</span>` : ""}</button>`).join("");
+    const onClick = (e: Event) => {
+      const b = (e.target as HTMLElement).closest<HTMLElement>("[data-choice]");
+      if (!b) return;
+      list.removeEventListener("click", onClick);
+      modal.hidden = true;
+      resolve(b.dataset.choice!);
+    };
+    list.addEventListener("click", onClick);
+    modal.hidden = false;
+    setTimeout(() => list.querySelector<HTMLButtonElement>(".choice-opt")?.focus(), 50);
+  });
+  // One question at a time: a second would replace the first one's buttons.
+  const run = choiceQueue.then(ask);
+  choiceQueue = run.catch(() => "");
+  return run;
+}
 function closeModals() {
   stopScan();
   stopSpineCamera();
   resetTimer(false); // keep a running session alive so it can resume on reopen
   stopClubPoll(); // also closes any open club WebSocket
-  $$(".modal-backdrop").forEach((m) => (m.hidden = true));
+  // A locked modal is a question the app is waiting on (askChoice); closing it
+  // from under the await would leave that sync hanging. Only an answer closes it.
+  $$(".modal-backdrop:not([data-locked])").forEach((m) => (m.hidden = true));
   $("#finish-modal-title").textContent = "Finish this book";
   // Don't leave a typed password (or a revealed one) behind in a hidden modal.
   ["#auth-form", "#reset-set-form", "#password-form"].forEach(clearPasswordFields);
@@ -6785,7 +6974,7 @@ function init() {
   $<HTMLSelectElement>("#community-sort").addEventListener("change", (e) => { communitySort = (e.target as HTMLInputElement).value; drawCommunity(); });
   $<HTMLInputElement>("#community-hide-read").addEventListener("change", (e) => { communityHideRead = (e.target as HTMLInputElement).checked; drawCommunity(); });
   $("#community-body").addEventListener("click", (e) => {
-    if ((e.target as HTMLElement).closest<HTMLElement>("[data-community-signin]")) { closeModals(); openAuthModal("login"); return; }
+    if ((e.target as HTMLElement).closest<HTMLElement>("[data-community-signin]")) { closeModals(); openAuthGate("login"); return; }
     if ((e.target as HTMLElement).closest<HTMLElement>("[data-community-showread]")) { communityHideRead = false; const cb = $<HTMLInputElement>("#community-hide-read"); if (cb) cb.checked = false; drawCommunity(); return; }
     const card = (e.target as HTMLElement).closest<HTMLElement>("[data-rec]");
     if (!card) return;
@@ -6841,28 +7030,12 @@ function init() {
     const b = (e.target as HTMLElement).closest<HTMLElement>("[data-settings-action]");
     if (!b) return;
     const act = b.dataset.settingsAction;
-    if (act === "signin") { closeModals(); openAuthModal("login"); }
+    if (act === "signin") { closeModals(); openAuthGate("login"); }
     else if (act === "password") openPasswordModal();
     else if (act === "signout") logout();
     else if (act === "syncnow") { toast("🔄", "Syncing…", ""); pullData(); }
     else if (act === "restore-replaced") restoreReplaced();
-    else if (act === "stay-local") {
-      saveSignedOut(null);
-      try { localStorage.removeItem(LASTSYNC_KEY); } catch (e: any) { /* ignore */ }
-      renderAccount(); renderStorageStatus(); renderSettings();
-      toast("💾", "Staying on this device", "No more sign-in reminders. You can still sign in from Settings.");
-    }
     else if (act === "discard-replaced") { if (confirm("Discard the saved copy of this device's old bookshelf? This can't be undone.")) { saveReplaced(null); renderSettings(); } }
-  });
-  document.getElementById("signedout-banner")?.addEventListener("click", (e) => {
-    const t = e.target as HTMLElement;
-    if (t.closest("[data-sob-signin]")) openAuthModal("login");
-    else if (t.closest("[data-sob-dismiss]")) { signedOutBannerDismissed = true; renderSignedOutBanner(); }
-  });
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden) return;
-    signInAsked = false; // next change after coming back asks again
-    if (signedOutBannerDismissed) { signedOutBannerDismissed = false; renderSignedOutBanner(); }
   });
 
   // PWA install + first-run onboarding
@@ -6885,7 +7058,7 @@ function init() {
   if (syncEnabled()) {
     $<HTMLButtonElement>("#btn-account").addEventListener("click", () => {
       if (auth) { const m = $("#account-menu"); m.hidden = !m.hidden; }
-      else openAuthModal("login");
+      else openAuthGate("login");
     });
     $<HTMLButtonElement>("#am-sync").addEventListener("click", () => { closeAccountMenu(); toast("🔄", "Syncing…", ""); pullData(); });
     $<HTMLButtonElement>("#am-settings").addEventListener("click", openSettings);
@@ -6920,10 +7093,11 @@ function init() {
   }
 
   // Modal close
-  $$(".modal-backdrop").forEach((m) => m.addEventListener("click", (e) => { if (e.target === m) closeModals(); }));
+  $$(".modal-backdrop").forEach((m) => m.addEventListener("click", (e) => { if (e.target === m && !m.hasAttribute("data-locked")) closeModals(); }));
   document.addEventListener("click", (e) => { if ((e.target as HTMLElement).closest<HTMLElement>("[data-close-modal]")) closeModals(); });
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
+    if ($$(".modal-backdrop[data-locked]").some((m) => !m.hidden)) return;
     const hadOpenModal = $$(".modal-backdrop").some((m) => !m.hidden);
     closeModals();
     if (!hadOpenModal && activeView === "book") goBackFromBook();
@@ -6971,7 +7145,7 @@ function init() {
     if (syncEnabled() && auth) { if (openClubsShell()) joinClubByCode(code); }
     else if (syncEnabled()) {
       try { localStorage.setItem(PENDING_JOIN_KEY, code); } catch (e: any) { /* ignore */ }
-      openAuthModal("login");
+      openAuthGate("login");
       toast("👥", "You've been invited to a club", "Sign in and you'll join automatically.");
     }
   }
@@ -6983,12 +7157,14 @@ function init() {
   if (syncEnabled() && auth) pullData();
   setupAutoSync();
   setupOfflineAndPersistence();
-  maybeShowMonthlyRecap();
-  maybeShowOnboarding();
+  // Behind the login screen there's nothing to recap, onboard or back up, and a
+  // cover backfill would be a change made while signed out.
+  const usable = () => !syncEnabled() || !!auth;
+  if (usable()) { maybeShowMonthlyRecap(); maybeShowOnboarding(); }
   // After the app settles (and any sync pull has a head start), quietly
   // fill in covers that the Goodreads import / ISBN lookup couldn't find.
-  setTimeout(() => backfillCovers(), 3000);
-  setTimeout(() => maybeBackupReminder(), 8000);
+  setTimeout(() => { if (usable()) backfillCovers(); }, 3000);
+  setTimeout(() => { if (usable()) maybeBackupReminder(); }, 8000);
 }
 
 // Small bridge so the eReader (reader.js) can list books and save sessions.
@@ -7047,7 +7223,7 @@ export const BookshelfAPI = {
 window.BookshelfAPI = BookshelfAPI; // kept on window for console + backwards-compat
 
 // Pure(ish) helpers exposed for the no-build test harness (tests.html).
-window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, discoverQueries, discoverPicks, discoverTitleKey, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, shelfVerdict, seriesMatches, parseSeriesString, derived, Spines, loadShelfie, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, holdMovedTooFar, sameAccount, tokenExpired, looksLikeLapsedSession, loadWrapped, wrappedDefaultYear, wrappedBannerYear, coverHTML, recCardHTML };
+window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, discoverQueries, discoverPicks, discoverTitleKey, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, shelfVerdict, seriesMatches, parseSeriesString, derived, Spines, loadShelfie, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, holdMovedTooFar, sameAccount, tokenExpired, looksLikeLapsedSession, signInAction, droppedBooks, sameShelf, loadWrapped, wrappedDefaultYear, wrappedBannerYear, coverHTML, recCardHTML };
 
 document.addEventListener("DOMContentLoaded", init);
 // The reader used to wire up here too; it now loads on first use (see loadReader).

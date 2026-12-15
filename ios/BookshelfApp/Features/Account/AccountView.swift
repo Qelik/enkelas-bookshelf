@@ -352,35 +352,55 @@ struct ConflictResolutionView: View {
             List {
                 Section {
                     Text(conflict.origin == .signIn
-                         ? "This account already has a bookshelf, and this device has one too."
-                         : "Your bookshelf was changed on another device since this one last synced.")
-                    Text("They've both changed, so one has to win. Nothing is deleted until you choose, and if you take the account's copy, this device's is kept so you can undo it.")
+                         ? "You signed in as \(sync.account?.email ?? "this account"). Its shelf has \(books(conflict.serverBookCount)); this \(UIDevice.current.localizedModel) has \(books(conflict.localBookCount)) that aren't in it."
+                         : "Your bookshelf was changed on another device while this one had changes of its own.")
+                    Text("Whichever copy you don't pick is kept on this \(UIDevice.current.localizedModel), so either choice can be undone.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
 
                 Section {
-                    Button {
-                        Task { await sync.resolve(useServer: false) }
-                    } label: {
-                        choice(
-                            title: "Keep this device's copy",
-                            detail: "\(conflict.localBookCount) book\(conflict.localBookCount == 1 ? "" : "s")",
-                            note: "Uploads it, replacing the account's version.",
-                            symbol: "iphone"
-                        )
-                    }
-
+                    // The safe answer first. The other always names whose shelf
+                    // it replaces: an unlabelled "Cancel" is how one person's
+                    // shelf once got uploaded over another's.
                     Button {
                         Task { await sync.resolve(useServer: true) }
                     } label: {
                         choice(
-                            title: "Keep the account's copy",
-                            detail: "\(conflict.serverBookCount) book\(conflict.serverBookCount == 1 ? "" : "s")"
+                            title: conflict.origin == .signIn
+                                ? "Use \(sync.account?.firstName ?? "the account")'s \(books(conflict.serverBookCount))"
+                                : "Use the other device's version",
+                            detail: books(conflict.serverBookCount)
                                 + (conflict.serverUpdatedAt.flatMap(ISO8601.date(from:)).map { ", changed \($0.formatted(.relative(presentation: .named)))" } ?? ""),
-                            note: "Downloads it, replacing what's on this device.",
+                            note: "This \(UIDevice.current.localizedModel)'s \(books(conflict.localBookCount)) are kept here, so you can switch back.",
                             symbol: "icloud"
                         )
+                    }
+
+                    Button {
+                        Task { await sync.resolve(useServer: false) }
+                    } label: {
+                        choice(
+                            title: conflict.origin == .signIn
+                                ? "Upload this \(UIDevice.current.localizedModel)'s \(books(conflict.localBookCount)) instead"
+                                : "Keep this \(UIDevice.current.localizedModel)'s version",
+                            detail: books(conflict.localBookCount),
+                            note: "Replaces the account's \(books(conflict.serverBookCount)). They're kept here, so you can undo.",
+                            symbol: "iphone"
+                        )
+                    }
+
+                    if conflict.origin == .signIn {
+                        Button {
+                            Task { await sync.abandonSignIn() }
+                        } label: {
+                            choice(
+                                title: "Wrong account? Sign out",
+                                detail: "Nothing changes on this \(UIDevice.current.localizedModel) or in the account.",
+                                note: "",
+                                symbol: "person.crop.circle.badge.xmark"
+                            )
+                        }
                     }
                 }
 
@@ -402,6 +422,8 @@ struct ConflictResolutionView: View {
         .interactiveDismissDisabled()
     }
 
+    private func books(_ n: Int) -> String { "\(n) book\(n == 1 ? "" : "s")" }
+
     private func choice(title: String, detail: String, note: String, symbol: String) -> some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: symbol)
@@ -411,7 +433,7 @@ struct ConflictResolutionView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.headline)
                 Text(detail).font(.subheadline).foregroundStyle(.secondary)
-                Text(note).font(.caption).foregroundStyle(.tertiary)
+                if !note.isEmpty { Text(note).font(.caption).foregroundStyle(.tertiary) }
             }
             Spacer(minLength: 0)
         }

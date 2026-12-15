@@ -1,7 +1,8 @@
 import BookshelfCore
 import SwiftUI
 
-/// Sign in or create an account.
+/// Sign in or create an account. With `gated`, this is the login screen: the
+/// whole app while signed out (see `LoginScreen`), with no way to dismiss it.
 ///
 /// The password rules are the server's — it rejects anything under ten
 /// characters, on a common-passwords list, or containing your own name or email.
@@ -18,8 +19,18 @@ struct AuthView: View {
     /// Why the app opened this on its own, shown above the form. Nil when the
     /// person asked to sign in.
     var reason: String? = nil
+    /// The full-screen login: no Cancel, a brand header, a big submit button.
+    var gated = false
 
-    enum Mode: String, CaseIterable { case signIn = "Sign in", register = "Create account" }
+    enum Mode: String, CaseIterable { case signIn = "Log in", register = "Create an account" }
+
+    /// The session that ended, named, so the screen says whose it was.
+    private var shownReason: String? {
+        if let reason { return reason }
+        guard gated, let prev = sync.signedOutAccount else { return nil }
+        let whose = prev.email.isEmpty ? "" : " for \(prev.email)"
+        return "Your session\(whose) ended. Log in again to keep going — anything you changed on this \(UIDevice.current.localizedModel) is kept."
+    }
 
     @State private var mode: Mode = .signIn
     @State private var email = ""
@@ -41,8 +52,22 @@ struct AuthView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if gated {
+                    Section {
+                        VStack(spacing: 6) {
+                            Text("📚").font(.system(size: 52))
+                            Text("Enkela's Bookshelf").font(.title2.weight(.semibold))
+                            Text("Track every page, celebrate every milestone.")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .themedPlainRows()
+                    }
+                }
                 // Sign-in only: "sign in again" above a create-account form is wrong.
-                if let reason, mode == .signIn {
+                if let reason = shownReason, mode == .signIn {
                     Section {
                         Label(reason, systemImage: "key.fill")
                             .font(.subheadline)
@@ -98,6 +123,24 @@ struct AuthView: View {
                     }
                 }
 
+                if gated {
+                    Section {
+                        Button {
+                            Task { await submit() }
+                        } label: {
+                            Group {
+                                if busy { ProgressView() } else { Text(mode == .signIn ? "Log in" : "Create account").bold() }
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!canSubmit)
+                        .listRowInsets(EdgeInsets())
+                        .themedPlainRows()
+                    }
+                }
+
                 if mode == .signIn {
                     Section {
                         Button("Forgot your password?") {
@@ -115,13 +158,13 @@ struct AuthView: View {
                 Section {
                     EmptyView()
                 } footer: {
-                    Text("Your bookshelf syncs privately to your account. Signing in is optional — without it everything stays on this device.\n\nBy creating an account you agree to the [Terms & Community Rules](https://qelik.github.io/enkelas-bookshelf/terms.html).")
+                    Text("Your bookshelf syncs privately to your account — nobody else can see it.\n\nBy creating an account you agree to the [Terms & Community Rules](https://qelik.github.io/enkelas-bookshelf/terms.html).")
                         .font(.footnote)
                 }
             }
             .themedPage()
             .themedRows()
-            .navigationTitle(mode.rawValue)
+            .navigationTitle(gated ? "" : mode.rawValue)
             // Coming back after a lapsed session: it's the same person, so don't
             // make them retype an address the app already knows.
             .onAppear {
@@ -134,11 +177,15 @@ struct AuthView: View {
             .toolbarBackground(.visible, for: .navigationBar)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                if !gated {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { dismiss() }
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    if busy {
+                    if gated {
+                        EmptyView()
+                    } else if busy {
                         ProgressView()
                     } else {
                         Button(mode == .signIn ? "Sign in" : "Create") {
@@ -168,7 +215,7 @@ struct AuthView: View {
             // detached view's state.
             password = ""
             confirmPassword = ""
-            dismiss()
+            if !gated { dismiss() }
         } catch {
             // The Worker's own wording ("That password isn't right", "Too many
             // sign-in attempts") is more useful than anything invented here.

@@ -40,14 +40,31 @@ public final class SyncEngine {
         public var serverBookCount: Int { serverState.books.count }
     }
 
-    /// This device's shelf, kept aside just before a sync replaced it while it
-    /// still held changes the account had never received. The shelf itself is
-    /// on disk; this is what the UI needs to offer it back.
+    /// A shelf kept aside just before something replaced it: this device's
+    /// when the account's copy came in, or the account's when this device's was
+    /// uploaded over it. The shelf itself is on disk; this is what the UI needs
+    /// to offer it back.
     public struct ReplacedCopy: Codable, Sendable, Equatable {
         public var at: String
         public var books: Int
-        /// "sync", "sign-in" or "restore" — the last when an undo put it aside.
+        /// "sync", "sign-in", "restore", "account" (the account's copy, replaced
+        /// by this device's), "other-device" or "unsynced".
         public var reason: String
+        /// Whose shelf it is. Copies from before this existed have none and count
+        /// as the signed-in account's, which is what they always were.
+        public var owner: AuthUser?
+    }
+
+    /// What a sign-in does with the shelf already on this device. Ported from
+    /// `signInAction()` in `src/app.ts`; see there for the incident it exists
+    /// for. The rule: another account's books never go into this one.
+    public enum SignInAction: Equatable, Sendable { case adopt, seed, switchShelf, none, ask }
+
+    public static func signInAction(isRegister: Bool, localBooks: Int, serverHasShelf: Bool, serverBooks: Int, otherOwner: Bool) -> SignInAction {
+        if localBooks == 0 { return serverHasShelf ? .adopt : .none }
+        if otherOwner { return .switchShelf }
+        if isRegister || !serverHasShelf || serverBooks == 0 { return .seed }
+        return .ask
     }
 
     public struct ConflictEntry: Codable, Identifiable, Sendable {
@@ -74,8 +91,15 @@ public final class SyncEngine {
     /// reading logged while signed out reaches the account instead of piling up
     /// on this phone. A device that never signed in doesn't count: nobody asks.
     public private(set) var signedOutChanges = 0
-    /// Non-nil while an earlier copy of this device's shelf can be restored.
-    public private(set) var replacedCopy: ReplacedCopy?
+    /// The kept copy, whoever it belongs to.
+    private var storedReplaced: ReplacedCopy?
+    /// Non-nil while an earlier copy can be restored — only ever the signed-in
+    /// account's own, never a copy kept for someone else.
+    public var replacedCopy: ReplacedCopy? {
+        guard let copy = storedReplaced else { return nil }
+        if let owner = copy.owner, let account, !owner.isSameAccount(as: account) { return nil }
+        return copy
+    }
     /// Set the moment a sync replaces unsynced local work, so the UI can offer
     /// an immediate Undo. The UI clears it when the offer times out.
     public var undoOffer: ReplacedCopy?
@@ -110,15 +134,28 @@ public final class SyncEngine {
     private let defaults: UserDefaults
     private let normalizer: Normalizer
     private let replacedStorage: ShelfStorage
+    /// Another account's unsynced shelf, set aside when someone else signed in
+    /// on this device. Offered back only to that account.
+    private let asideStorage: ShelfStorage
 
     private var pushTask: Task<Void, Never>?
-    private var lastPushAt: Date?
     private var lastPullAt: Date?
+    /// The push on the wire. Pushes run one at a time: two in flight would carry
+    /// the same base, and the second would 409 against this device's own first
+    /// write — a "changed on another device" question about nothing.
+    private var pushInFlight: Task<Bool, Error>?
+    /// True from a fresh sign-in until it has settled which shelf this device
+    /// holds (including while the sign-in question is open). Until then there is
+    /// no sync base, so an automatic pull or push would meet the account's shelf
+    /// as a 409 and ask a second, wrong question on top of the sign-in one.
+    private var reconciling = false
+    /// What the device was before the sign-in in progress, for "wrong account".
+    private var preSignIn: PrevSession?
 
-    /// The free Workers KV tier allows roughly a thousand writes a day. Without
-    /// coalescing, a reading session logged every minute would spend the whole
-    /// budget before lunch and take everyone's sync down with it.
-    private let pushInterval: TimeInterval = 120
+    /// Every change syncs right away; the short delay only folds a burst into
+    /// one write. Workers KV's free tier is ~1k writes/day, so heavy reader use
+    /// (one write a minute while reading) is what to watch on the dashboard.
+    private let pushDelay: TimeInterval = 0.4
     private let pullInterval: TimeInterval = 60
 
     public convenience init(store: BookshelfStore, defaults: UserDefaults = .standard) {
@@ -143,8 +180,10 @@ public final class SyncEngine {
         tokens: TokenStore = TokenStore(),
         defaults: UserDefaults = .standard,
         normalizer: Normalizer = Normalizer(),
-        replacedStorage: ShelfStorage = .applicationSupport(filename: "replaced-shelf.json")
+        replacedStorage: ShelfStorage = .applicationSupport(filename: "replaced-shelf.json"),
+        asideStorage: ShelfStorage = .applicationSupport(filename: "aside-shelf.json")
     ) {
+        self.asideStorage = asideStorage
         self.store = store
         self.client = client
         self.tokens = tokens
@@ -152,7 +191,7 @@ public final class SyncEngine {
         self.normalizer = normalizer
         self.replacedStorage = replacedStorage
         self.signedOutAccount = defaults.data(forKey: Keys.signedOut).flatMap { try? JSONDecoder().decode(AuthUser.self, from: $0) }
-        self.replacedCopy = defaults.data(forKey: Keys.replaced).flatMap { try? JSONDecoder().decode(ReplacedCopy.self, from: $0) }
+        self.storedReplaced = defaults.data(forKey: Keys.replaced).flatMap { try? JSONDecoder().decode(ReplacedCopy.self, from: $0) }
 
         self.account = defaults.data(forKey: Keys.account).flatMap { try? JSONDecoder().decode(AuthUser.self, from: $0) }
         self.conflictLog = defaults.data(forKey: Keys.conflictLog).flatMap { try? JSONDecoder().decode([ConflictEntry].self, from: $0) } ?? []
@@ -198,53 +237,148 @@ public final class SyncEngine {
 
     private enum SignInMode { case signIn, register }
 
+    /// What this device was before a sign-in: whose shelf it holds, the version
+    /// it last agreed on with that account, and whether it has changes that
+    /// account never received. Captured before the new session clears any of it.
+    struct PrevSession { var owner: AuthUser?; var base: String?; var dirty: Bool }
+
     private func adoptSession(_ response: SyncClient.AuthResponse, mode: SignInMode) async throws {
-        // The same account coming back after its session lapsed keeps its sync
-        // base, so an ordinary pull can tell exactly what changed on each side:
-        // this device's offline work goes up without a question, and only a real
-        // two-sided divergence asks. Anyone else starts from no base at all.
+        let prev = PrevSession(owner: signedOutAccount, base: syncBase, dirty: isDirty)
+        // The same account coming back after its session expired keeps its sync
+        // base, so an ordinary pull merges it — only a real two-sided
+        // divergence asks. Anyone else starts from no base at all.
         let resumed = mode == .signIn
             && syncBase != nil
             && signedOutAccount?.isSameAccount(as: response.user) == true
+        pushTask?.cancel()
+        reconciling = !resumed
+        preSignIn = resumed ? nil : prev
         if !resumed { syncBase = nil }
         setSignedOut(nil)
         tokens.write(response.token)
         account = response.user
         defaults.set(try? JSONEncoder().encode(response.user), forKey: Keys.account)
         status = .idle
-        if resumed { await pull() } else { await reconcileAfterSignIn(mode: mode) }
+        if resumed { await pull(); offerAside() } else { await reconcileAfterSignIn(mode: mode, prev: prev) }
     }
 
-    /// Ported from `afterSignIn()`. Four cases, and the fourth is the one that
-    /// matters: a device with books signing into an account that also has books
-    /// is a genuine conflict, not something to resolve by timestamp — neither
-    /// copy is "behind", they are just different.
-    private func reconcileAfterSignIn(mode: SignInMode) async {
+    /// Ported from `afterSignIn()`. See `signInAction` for the rule.
+    private func reconcileAfterSignIn(mode: SignInMode, prev: PrevSession) async {
         do {
             let remote = try await client.fetchShelf()
-            let localHasBooks = !store.state.books.isEmpty
-
-            switch (mode, remote.blob, localHasBooks) {
-            case (.register, _, _):
-                // A brand-new account has nothing to lose; this device's shelf
-                // becomes the account's.
+            guard let account else { finishReconciling(); return }
+            let owner = prev.owner
+            // The marker for a session that lapsed before markers existed has no
+            // email and no id: whose books those are is unknown, so that asks.
+            let otherOwner = owner.map { !($0.id.isEmpty && $0.email.isEmpty) && !$0.isSameAccount(as: account) } ?? false
+            let serverBooks = remote.blob.map { normalizer.normalize($0).books.count } ?? 0
+            switch Self.signInAction(isRegister: mode == .register, localBooks: store.state.books.count,
+                                     serverHasShelf: remote.blob != nil, serverBooks: serverBooks, otherOwner: otherOwner) {
+            case .adopt:
+                if let blob = remote.blob { adopt(blob: blob, updatedAt: remote.updatedAt) }
+                finishReconciling()
+            case .none:
+                finishReconciling()
+            case .seed:
+                finishReconciling()
                 try await push(force: true)
-            case (_, .some(let blob), false):
-                adopt(blob: blob, updatedAt: remote.updatedAt)
-            case (_, .some(let blob), true):
+            case .switchShelf:
+                if let owner { switchShelf(from: owner, dirty: prev.dirty, remote: remote) }
+                finishReconciling()
+            case .ask:
+                // Stays reconciling until resolve(useServer:) or abandonSignIn().
                 pendingConflict = Conflict(
                     origin: .signIn,
-                    serverState: normalizer.normalize(blob),
+                    serverState: normalizer.normalize(remote.blob ?? .null),
                     serverUpdatedAt: remote.updatedAt,
                     localBookCount: store.state.books.count
                 )
-            case (_, .none, _):
-                try await push(force: true)
+                return
             }
+            offerAside()
         } catch {
+            finishReconciling()
             // Offline at sign-in is fine — the next change or foreground pulls.
             apply(error)
         }
+    }
+
+    private func finishReconciling() {
+        reconciling = false
+        preSignIn = nil
+    }
+
+    /// This device held another account's shelf. It leaves; this account's
+    /// arrives. Changes the other account never received are set aside for when
+    /// it signs in here again, and offered only to it.
+    private func switchShelf(from owner: AuthUser, dirty: Bool, remote: SyncClient.RemoteShelf) {
+        let books = store.state.books.count
+        if dirty {
+            do {
+                try asideStorage.write(try store.state.encodedJSON())
+                let copy = ReplacedCopy(at: ISO8601.string(from: Date()), books: books, reason: "other-account", owner: owner)
+                defaults.set(try? JSONEncoder().encode(copy), forKey: Keys.aside)
+            } catch {
+                print("bookshelf: couldn't set the other account's shelf aside — \(error)")
+            }
+        }
+        // A kept copy from before copies had owners is the previous account's too.
+        if var copy = storedReplaced, copy.owner == nil {
+            copy.owner = owner
+            storedReplaced = copy
+            defaults.set(try? JSONEncoder().encode(copy), forKey: Keys.replaced)
+        }
+        if let blob = remote.blob {
+            var next = normalizer.normalize(blob)
+            if let updatedAt = remote.updatedAt { next.updatedAt = updatedAt }
+            store.adopt(next)
+            syncBase = remote.updatedAt
+        } else {
+            store.replace(with: normalizer.defaultState())
+            syncBase = nil
+        }
+        let who = owner.email.isEmpty ? "the previous account" : owner.email
+        record(origin: "sign-in", choice: "switched account; left \(who)'s \(books) books out of it", books: books)
+    }
+
+    /// This account's unsynced shelf has been waiting here since someone else
+    /// signed in on this device: hand it back as the kept copy, with an undo.
+    private func offerAside() {
+        guard let account,
+              let raw = defaults.data(forKey: Keys.aside),
+              let aside = try? JSONDecoder().decode(ReplacedCopy.self, from: raw),
+              let owner = aside.owner, owner.isSameAccount(as: account),
+              let data = try? asideStorage.read(), !data.isEmpty
+        else { return }
+        do {
+            try replacedStorage.write(data)
+            var copy = aside
+            copy.reason = "unsynced"
+            storedReplaced = copy
+            defaults.set(try? JSONEncoder().encode(copy), forKey: Keys.replaced)
+            undoOffer = copy
+            defaults.removeObject(forKey: Keys.aside)
+            try? asideStorage.write(Data())
+        } catch {
+            print("bookshelf: couldn't hand back the set-aside shelf — \(error)")
+        }
+    }
+
+    /// "Wrong account? Sign out" on the sign-in question: end the session and
+    /// put the device back exactly as it was, signed out with its own shelf and
+    /// sync base. Nothing on either side has changed yet.
+    public func abandonSignIn() async {
+        let prev = preSignIn
+        pendingConflict = nil
+        pushTask?.cancel()
+        try? await client.logout()
+        tokens.delete()
+        account = nil
+        defaults.removeObject(forKey: Keys.account)
+        setSignedOut(prev?.owner)
+        syncBase = prev?.base
+        finishReconciling()
+        status = signedOutAccount == nil ? .signedOut : .needsLogin
     }
 
     /// Signing out is a privacy boundary: this device must not keep the previous
@@ -265,8 +399,9 @@ public final class SyncEngine {
         defaults.removeObject(forKey: Keys.account)
         defaults.removeObject(forKey: Keys.syncBase)
         setSignedOut(nil)
-        // A copy of this person's shelf; it leaves with them.
-        discardReplaced()
+        // A copy of this person's shelf leaves with them. One kept for another
+        // account stays: it's waiting for THAT person to sign in here again.
+        if replacedCopy != nil { discardReplaced() }
         // A deliberate sign-out isn't a lapsed session; without this, the next
         // launch with books on the shelf would take it for one.
         defaults.removeObject(forKey: Keys.lastSync)
@@ -350,18 +485,13 @@ public final class SyncEngine {
         store.state.updatedAt > (syncBase ?? "")
     }
 
-    /// Debounced push, called after every change. Coalesced so a burst of edits
-    /// costs one cloud write rather than one per keystroke.
+    /// Called after every change: sends it to the account right away. The
+    /// short delay only folds a burst of edits into one write.
     public func schedulePush() {
-        guard isSignedIn else {
-            if signedOutAccount != nil { signedOutChanges += 1 }
-            return
-        }
+        guard isSignedIn else { return }
         pushTask?.cancel()
-        let elapsed = lastPushAt.map { Date().timeIntervalSince($0) } ?? .greatestFiniteMagnitude
-        let delay = elapsed >= pushInterval ? 1.2 : (pushInterval - elapsed)
-        pushTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(delay))
+        pushTask = Task { [weak self, pushDelay] in
+            try? await Task.sleep(for: .seconds(pushDelay))
             guard !Task.isCancelled else { return }
             try? await self?.push(force: false)
         }
@@ -375,11 +505,23 @@ public final class SyncEngine {
         try? await push(force: false)
     }
 
+    /// Queued behind any push already on the wire (see `pushInFlight`).
     @discardableResult
     public func push(force: Bool) async throws -> Bool {
+        while let running = pushInFlight { _ = await running.result }
         guard isSignedIn else { return false }
+        // Mid sign-in only the sign-in's own (forced) writes go out.
+        if reconciling && !force { return false }
+        // Queued behind a push that already carried this change: nothing to send.
+        if !force && !isDirty { return true }
+        let task = Task { try await pushNow(force: force) }
+        pushInFlight = task
+        defer { pushInFlight = nil }
+        return try await task.value
+    }
+
+    private func pushNow(force: Bool) async throws -> Bool {
         status = .syncing
-        lastPushAt = Date()
         do {
             let updatedAt = try await client.pushShelf(store.state, baseUpdatedAt: syncBase, force: force)
             syncBase = updatedAt
@@ -405,7 +547,7 @@ public final class SyncEngine {
     }
 
     public func pull() async {
-        guard isSignedIn else { return }
+        guard isSignedIn, !reconciling else { return }
         status = .syncing
         lastPullAt = Date()
         do {
@@ -476,13 +618,20 @@ public final class SyncEngine {
         record(conflict, useServer: useServer)
 
         if useServer {
+            finishReconciling()
             adopt(state: conflict.serverState, updatedAt: conflict.serverUpdatedAt,
                   reason: conflict.origin == .signIn ? "sign-in" : "sync")
             markSynced()
         } else {
+            // The account's copy is about to be overwritten: keep it here first,
+            // so this choice is an undo away rather than final.
+            keepReplaced(conflict.serverState, reason: conflict.origin == .signIn ? "account" : "other-device")
+            undoOffer = storedReplaced
+            finishReconciling()
             // Force, because the whole point is to overwrite what the server has.
             try? await push(force: true)
         }
+        if conflict.origin == .signIn { offerAside() }
     }
 
     private func record(_ conflict: Conflict, useServer: Bool) {
@@ -512,14 +661,26 @@ public final class SyncEngine {
         // the concurrency token, and inventing a newer one here would make this
         // device look ahead of the server it just copied.
         if let updatedAt { next.updatedAt = updatedAt }
-        // Replacing work the account never received: keep it aside first, so
-        // picking the wrong side of a conflict is an undo rather than a loss.
-        if isDirty, !store.state.books.isEmpty, !Self.sameContent(store.state, next) {
+        // Replacing work the account never received, or a copy that would take
+        // away books this device has: keep this device's first, so the wrong
+        // side of a conflict — or someone else's upload over the account — is an
+        // undo rather than a loss. Only unsynced work gets the immediate Undo; a
+        // big drop is kept quietly and offered in Settings.
+        let dirty = isDirty
+        if !store.state.books.isEmpty,
+           dirty || Self.droppedBooks(store.state, next) >= 3,
+           !Self.sameContent(store.state, next) {
             keepReplaced(store.state, reason: reason)
-            undoOffer = replacedCopy
+            if dirty { undoOffer = storedReplaced }
         }
         store.adopt(next)
         syncBase = updatedAt
+    }
+
+    /// How many of this device's books taking `incoming` would remove.
+    public static func droppedBooks(_ local: WireState, _ incoming: WireState) -> Int {
+        let ids = Set(incoming.books.map(\.id))
+        return local.books.filter { !ids.contains($0.id) }.count
     }
 
     private static func sameContent(_ a: WireState, _ b: WireState) -> Bool {
@@ -533,8 +694,8 @@ public final class SyncEngine {
     private func keepReplaced(_ state: WireState, reason: String) {
         do {
             try replacedStorage.write(try state.encodedJSON())
-            let copy = ReplacedCopy(at: ISO8601.string(from: Date()), books: state.books.count, reason: reason)
-            replacedCopy = copy
+            let copy = ReplacedCopy(at: ISO8601.string(from: Date()), books: state.books.count, reason: reason, owner: account)
+            storedReplaced = copy
             defaults.set(try? JSONEncoder().encode(copy), forKey: Keys.replaced)
         } catch {
             print("bookshelf: couldn't keep the replaced shelf — \(error)")
@@ -544,7 +705,7 @@ public final class SyncEngine {
     /// Put the kept copy back. What it replaces is kept in turn, so an undo can
     /// itself be undone; the restored shelf is a new local change and syncs up.
     public func restoreReplaced() async {
-        guard replacedCopy != nil,
+        guard replacedCopy != nil, // the signed-in account's own, never someone else's
               let data = try? replacedStorage.read(), !data.isEmpty,
               let value = try? JSONValue.parse(data)
         else { return }
@@ -558,7 +719,7 @@ public final class SyncEngine {
     }
 
     public func discardReplaced() {
-        replacedCopy = nil
+        storedReplaced = nil
         undoOffer = nil
         defaults.removeObject(forKey: Keys.replaced)
         try? replacedStorage.write(Data())
@@ -597,5 +758,6 @@ public final class SyncEngine {
         static let conflictLog = "enkelas-sync-conflicts"
         static let signedOut = "enkelas-sync-signed-out"
         static let replaced = "enkelas-sync-replaced"
+        static let aside = "enkelas-sync-aside"
     }
 }

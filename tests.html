@@ -1238,6 +1238,34 @@
         eq(T.looksLikeLapsedSession(false, false, synced, 0), false, "nothing on the device to lose");
       });
 
+      test("a sign-in never puts another account's books into this one", function () {
+        var a = function (o) { return T.signInAction(Object.assign({ mode: "login", localBooks: 0, serverHasShelf: false, serverBooks: 0, otherOwner: false }, o)); };
+        // The 2026-12-14 incident: a phone holding one person's 133 books signed
+        // into another person's account with 145. That must never upload.
+        eq(a({ localBooks: 133, serverHasShelf: true, serverBooks: 145, otherOwner: true }), "switch", "someone else's books here: switch, never upload");
+        eq(a({ localBooks: 133, serverHasShelf: false, otherOwner: true }), "switch", "even into an empty account");
+        eq(a({ mode: "register", localBooks: 133, otherOwner: true }), "switch", "a new account doesn't inherit them either");
+        eq(a({ localBooks: 20, serverHasShelf: true, serverBooks: 145 }), "ask", "nobody's books vs the account's: ask");
+        eq(a({ localBooks: 20, serverHasShelf: true, serverBooks: 0 }), "seed", "empty account: this device seeds it");
+        eq(a({ localBooks: 20 }), "seed", "no shelf at all yet: seed");
+        eq(a({ mode: "register", localBooks: 20 }), "seed", "registering with a local shelf brings it along");
+        eq(a({ localBooks: 0, serverHasShelf: true, serverBooks: 145 }), "adopt", "blank device takes the account's");
+        eq(a({ localBooks: 0 }), "none", "nothing anywhere");
+      });
+
+      test("droppedBooks counts books an incoming copy would take away", function () {
+        var shelf = function (ids) { return { books: ids.map(function (id) { return { id: id }; }) }; };
+        eq(T.droppedBooks(shelf(["a", "b", "c"]), shelf(["a", "b", "c", "d"])), 0, "only additions");
+        eq(T.droppedBooks(shelf(["a", "b", "c"]), shelf(["a"])), 2, "two gone");
+        eq(T.droppedBooks(shelf(["a", "b"]), null), 2, "nothing incoming");
+      });
+
+      test("sameShelf ignores timestamps but not content", function () {
+        var s = { version: 1, updatedAt: "2026-01-01", books: [{ id: "a" }] };
+        eq(T.sameShelf(s, Object.assign({}, s, { updatedAt: "2026-12-15" })), true, "only the stamp differs");
+        eq(T.sameShelf(s, Object.assign({}, s, { books: [{ id: "b" }] })), false, "different books");
+      });
+
       test("tokenExpired reads exp from the payload", function () {
         var tok = function (exp) { return btoa(JSON.stringify({ uid: "u", exp: exp })).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") + ".sig"; };
         var now = Math.floor(Date.now() / 1000);

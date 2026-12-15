@@ -19,10 +19,6 @@ struct RootView: View {
     @Environment(ThemeStore.self) private var themes
     @State private var editing: BookEditorTarget?
     @State private var signedOutBanner = SignedOutBannerModel()
-    @State private var askingToSignIn = false
-    /// A change is waiting for the moment it can ask (see `askToSignIn`).
-    @State private var askPending = false
-    @State private var connectivity = Connectivity()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -72,10 +68,6 @@ struct RootView: View {
         .sheet(item: Bindable(sync).pendingConflict) { conflict in
             ConflictResolutionView(conflict: conflict)
         }
-        .sheet(isPresented: $askingToSignIn) {
-            AuthView(reason: "Saved on this \(UIDevice.current.localizedModel). Your session ended, so sign in again to sync it to your account.")
-        }
-        .onChange(of: sync.signedOutChanges) { askToSignIn() }
         .overlay(alignment: .top) {
             if let message = store.loadError {
                 LoadErrorBanner(message: message)
@@ -99,42 +91,6 @@ struct RootView: View {
         }
         .animation(.snappy, value: sync.undoOffer)
     }
-
-    /// A change was just saved while the session is lapsed: ask for a sign-in so
-    /// it syncs. The change is already on the phone, so a forgotten password or
-    /// no signal costs nothing. The ask waits for whatever the change was made in
-    /// (the log sheet, the reader's summary) to close first: SwiftUI drops a sheet
-    /// presented over another one, and a sign-in form over an open book would be
-    /// in the way of the very reading it's about.
-    private func askToSignIn() {
-        guard !askPending, stillWorthAsking else { return }
-        askPending = true
-        Task { @MainActor in
-            defer { askPending = false }
-            repeat {
-                try? await Task.sleep(for: .milliseconds(600))
-                // Re-checked every round: meanwhile they may have signed in, said
-                // "Not now", opened sign-in themselves or chosen to stay local.
-                guard stillWorthAsking else { return }
-                // Offline, a sign-in can't succeed; the banner says enough until
-                // the network is back.
-            } while Self.somethingIsPresented || !connectivity.isOnline
-            askingToSignIn = true
-        }
-    }
-
-    /// Once per app open, like the banner: cancelling the sheet means "not now".
-    private var stillWorthAsking: Bool {
-        !sync.isSignedIn && sync.signedOutAccount != nil
-            && !signedOutBanner.dismissed && !signedOutBanner.askedToSignIn
-    }
-
-    @MainActor private static var somethingIsPresented: Bool {
-        UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows)
-            .contains { $0.isKeyWindow && $0.rootViewController?.presentedViewController != nil }
-    }
 }
 
 /// The immediate undo after a sync replaced unsynced work on this device. It
@@ -143,16 +99,34 @@ private struct UndoReplaceBanner: View {
     @Environment(SyncEngine.self) private var sync
     let offer: SyncEngine.ReplacedCopy
 
+    private var books: String { "\(offer.books) book\(offer.books == 1 ? "" : "s")" }
+    /// Which shelf was kept depends on which side got replaced.
+    private var title: String {
+        switch offer.reason {
+        case "account": "Uploaded this device's books"
+        case "other-device": "Kept this device's version"
+        case "unsynced": "Unsynced changes found"
+        default: "Account copy loaded"
+        }
+    }
+    private var detail: String {
+        switch offer.reason {
+        case "account": "The account's \(books) were saved here first."
+        case "other-device": "The other version's \(books) were saved here first."
+        case "unsynced": "This device kept \(books) from your last session that never reached your account."
+        default: "This device's \(books) were saved first."
+        }
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "lifepreserver")
             VStack(alignment: .leading, spacing: 2) {
-                Text("Account copy loaded").font(.subheadline.bold())
-                Text("This device's \(offer.books) book\(offer.books == 1 ? " was" : "s were") saved first.")
-                    .font(.caption)
+                Text(title).font(.subheadline.bold())
+                Text(detail).font(.caption)
             }
             Spacer(minLength: 4)
-            Button("Undo") { Task { await sync.restoreReplaced() } }
+            Button(offer.reason == "unsynced" ? "Restore" : "Undo") { Task { await sync.restoreReplaced() } }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
         }
