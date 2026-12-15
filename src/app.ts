@@ -66,7 +66,7 @@ const SIGNEDOUT_KEY = "enkelas-bookshelf-signedout";
 // changes the account didn't — the undo for picking the wrong side.
 const REPLACED_KEY = "enkelas-bookshelf-replaced";
 const SCHEMA_VERSION = 1;
-const APP_VERSION = "2026.12.14c"; // bump alongside the sw.js CACHE version on each release
+const APP_VERSION = "2026.12.15a"; // bump alongside the sw.js CACHE version on each release
 const DAY = 86400000;
 // URL of the Cloudflare sync worker. Empty = no accounts/sync (app stays fully local).
 // Set after deploy; a per-device override can be set via localStorage "enkelas-sync-api".
@@ -1549,7 +1549,7 @@ function confetti() {
 // Open Library
 // ---------------------------------------------------------------------------
 function coverFromId(id: number | string, size?: string) { return `https://covers.openlibrary.org/b/id/${id}-${size || "L"}.jpg`; }
-// default=false makes unknown ISBNs 404 (so <img onerror> shows the title tile)
+// default=false makes unknown ISBNs 404 (so swapBrokenImage shows the title tile)
 // instead of silently serving a blank 1×1 GIF.
 function coverFromIsbn(isbn: string, size?: string) { return `https://covers.openlibrary.org/b/isbn/${encodeURIComponent(isbn)}-${size || "L"}.jpg?default=false`; }
 // Does an Open Library doc's author agree with what the user typed? Used to
@@ -1884,10 +1884,35 @@ function renderInsights() {
 function coverHTML(book: Book, cls?: string) {
   if (book.coverUrl) {
     return `<img class="cover ${cls || ""}" src="${esc(book.coverUrl)}" alt="Cover of ${esc(book.title)}" loading="lazy" decoding="async"
-              onerror="this.outerHTML='<div class=\\'cover ${cls || ""}\\'>${esc(book.title)}</div>'" />`;
+              data-fallback="tile" data-title="${esc(book.title)}" />`;
   }
   return `<div class="cover ${cls || ""}">${esc(book.title)}</div>`;
 }
+// What a broken cover turns into. The CSP (script-src 'self') blocks inline
+// onerror attributes, so an <img> that may fail carries data-fallback instead
+// and the one capture-phase listener below swaps it — `error` doesn't bubble,
+// so delegation has to catch it on the way down.
+//   tile — coverHTML's coverless title tile: same classes, title from data-title
+//   ph   — the add/edit form preview's "No cover" (replaces the whole box)
+//   cand — an Auto-fetch candidate's 📕
+//   rec  — a community recommendation's 📖 placeholder, as recCardHTML draws it with no URL
+// Text goes in through textContent, so a title is never parsed as markup.
+function fallbackEl(tag: string, cls: string, text: string) {
+  const el = document.createElement(tag);
+  el.className = cls;
+  el.textContent = text;
+  return el;
+}
+function swapBrokenImage(img: HTMLImageElement) {
+  const kind = img.dataset.fallback;
+  if (kind === "tile") img.replaceWith(fallbackEl("div", img.className, img.dataset.title || ""));
+  else if (kind === "ph") img.parentElement?.replaceChildren(fallbackEl("span", "cover-ph", "No cover"));
+  else if (kind === "cand") img.replaceWith(fallbackEl("span", "cand-noimg", "📕"));
+  else if (kind === "rec") img.replaceWith(fallbackEl("div", "rec-cover rec-cover-ph", "📖"));
+}
+document.addEventListener("error", (e) => {
+  if (e.target instanceof HTMLImageElement && e.target.dataset.fallback) swapBrokenImage(e.target);
+}, true);
 function starsHTML(rating: number | null | undefined) {
   const r = Number(rating) || 0;
   let out = "";
@@ -4344,7 +4369,7 @@ function recCardHTML(r: RecRow) {
   const up = r.up || 0, down = r.down || 0, mine = r.myVote || 0;
   const coverUrl = safeCoverUrl(r.cover_url);
   const cover = coverUrl
-    ? `<img class="rec-cover" src="${esc(coverUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" />`
+    ? `<img class="rec-cover" src="${esc(coverUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-fallback="rec" />`
     : `<div class="rec-cover rec-cover-ph">📖</div>`;
   const worth = (up + down) ? Math.round((up / (up + down)) * 100) : 0;
   const verdict = (up + down) >= 2 ? `<span class="rec-verdict ${worth >= 60 ? "good" : worth <= 40 ? "meh" : ""}">${worth}% say worth reading</span>` : "";
@@ -4569,7 +4594,7 @@ function updatePagesLabel() {
 }
 function setCoverPreview(url: string) {
   const box = $("#f-cover-preview");
-  box.innerHTML = url ? `<img src="${esc(url)}" alt="cover" onerror="this.parentNode.innerHTML='<span class=\\'cover-ph\\'>No cover</span>'" />` : `<span class="cover-ph">No cover</span>`;
+  box.innerHTML = url ? `<img src="${esc(url)}" alt="cover" data-fallback="ph" />` : `<span class="cover-ph">No cover</span>`;
 }
 function renderTagHelpers() {
   const tags = allTags();
@@ -4725,7 +4750,7 @@ function renderCandidates(docs: OLDoc[], selIdx?: number) {
   const cards = lastSearchDocs.slice(0, 8).map((d, i) => {
     const thumb = d.cover_i ? coverFromId(d.cover_i, "M") : (d.isbn && d.isbn[0] ? coverFromIsbn(d.isbn[0], "M") : "");
     const cov = thumb
-      ? `<img src="${esc(thumb)}" alt="" loading="lazy" onerror="this.outerHTML='<span class=\\'cand-noimg\\'>📕</span>'" />`
+      ? `<img src="${esc(thumb)}" alt="" loading="lazy" data-fallback="cand" />`
       : `<span class="cand-noimg">📕</span>`;
     const bits = [d.author_name && d.author_name[0] ? esc(d.author_name[0]) : "Unknown author"];
     if (d.first_publish_year) bits.push(String(d.first_publish_year));
@@ -7022,7 +7047,7 @@ export const BookshelfAPI = {
 window.BookshelfAPI = BookshelfAPI; // kept on window for console + backwards-compat
 
 // Pure(ish) helpers exposed for the no-build test harness (tests.html).
-window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, discoverQueries, discoverPicks, discoverTitleKey, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, shelfVerdict, seriesMatches, parseSeriesString, derived, Spines, loadShelfie, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, holdMovedTooFar, sameAccount, tokenExpired, looksLikeLapsedSession, loadWrapped, wrappedDefaultYear, wrappedBannerYear };
+window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, discoverQueries, discoverPicks, discoverTitleKey, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, shelfVerdict, seriesMatches, parseSeriesString, derived, Spines, loadShelfie, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, holdMovedTooFar, sameAccount, tokenExpired, looksLikeLapsedSession, loadWrapped, wrappedDefaultYear, wrappedBannerYear, coverHTML, recCardHTML };
 
 document.addEventListener("DOMContentLoaded", init);
 // The reader used to wire up here too; it now loads on first use (see loadReader).
