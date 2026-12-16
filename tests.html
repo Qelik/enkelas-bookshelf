@@ -333,6 +333,24 @@
         eq(picks.length, 2, "capped per author");
       });
 
+      // --- community board: hide books already read or on the want list -------
+      test("community board hides books already read or wanted", function () {
+        var m = T.readMatchers(lovedShelf.concat([
+          rnBook({ title: "Piranesi", author: "Susanna Clarke", status: "reading" }),
+          rnBook({ title: "Gideon the Ninth", author: "Tamsyn Muir", status: "want", isbn: "1250313198" }),
+        ]));
+        function hidden(title, author, isbn) { return T.recIsRead({ book_title: title, book_author: author || "", book_isbn: isbn || "" }, m); }
+        assert(hidden("A Wizard of Earthsea", "Ursula K. Le Guin"), "finished book hidden");
+        assert(hidden("Dune", "Frank Herbert"), "want-list book hidden despite its Goodreads series suffix");
+        assert(hidden("Dune: Deluxe Edition", "Herbert, Frank"), "subtitle and surname-first author still match");
+        assert(hidden("Gideon", "", "978-1250313195"), "want-list book matched by ISBN-13 against a stored ISBN-10");
+        assert(!hidden("Dune", "Someone Else"), "same title by another author still shown");
+        assert(!hidden("Piranesi", "Susanna Clarke"), "a book being read for the first time still shown");
+        assert(!hidden("It", "Stephen King"), "an abandoned book still shown");
+        assert(!hidden("The Dispossessed", "Ursula K. Le Guin"), "unread book still shown");
+        assert(!hidden("", "Frank Herbert"), "a row with no title never matches");
+      });
+
       // --- calendar-day maths (daylight-saving safety) ------------------------
       // Every per-day map/set is keyed by a local-midnight timestamp. Stepping
       // those keys with ±86400000 drifts an hour across a DST change, after

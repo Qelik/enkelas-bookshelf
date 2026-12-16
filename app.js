@@ -67,7 +67,7 @@ const REPLACED_KEY = "enkelas-bookshelf-replaced";
 // this device. Offered back only to that account; never mixed into another.
 const ASIDE_KEY = "enkelas-bookshelf-aside";
 const SCHEMA_VERSION = 1;
-const APP_VERSION = "2026.12.15b"; // bump alongside the sw.js CACHE version on each release
+const APP_VERSION = "2026.12.16"; // bump alongside the sw.js CACHE version on each release
 const DAY = 86400000;
 // URL of the Cloudflare sync worker. Empty = no accounts/sync (app stays fully local).
 // Set after deploy; a per-device override can be set via localStorage "enkelas-sync-api".
@@ -5279,40 +5279,25 @@ async function postClubComment() {
 // ---------------------------------------------------------------------------
 // Community recommendations — a shared, per-category board everyone votes on.
 // Backed by the sync worker's D1 (public to read; sign-in required to vote or
-// recommend). Books the current reader has already finished are hidden by
-// default, filtered client-side against their own synced library.
+// recommend). Books the current reader has already read or put on their
+// want list are hidden by default, filtered client-side against their own
+// synced library.
 // ---------------------------------------------------------------------------
 let communityCategory = "", communitySort = "top", communityHideRead = true, lastRecs = null, recsSignedIn = false, recsCapped = false;
 function recsApi(path, opts) { return apiFetch("/api/recs" + path, opts || {}); }
 function normStr(s) { return String(s || "").toLowerCase().replace(/\s+/g, " ").trim(); }
-// Compared, not displayed — so it goes through canonicalISBN. A board entry
-// carrying an ISBN-13 must match a shelf book stored as an ISBN-10, or a book
-// you have finished stays on the board with "hide read" on.
-function isbnDigits(s) { return canonicalISBN(s); }
-// Normalized keys of everything the reader has finished, for the "hide read" filter.
-function readMatchers() {
-    const titles = new Set(), pairs = new Set(), isbns = new Set();
-    booksFinished().forEach((b) => {
-        const t = normStr(b.title);
-        if (t) {
-            titles.add(t);
-            pairs.add(t + "|" + normStr(b.author));
-        }
-        const i = isbnDigits(b.isbn);
-        if (i.length >= 10)
-            isbns.add(i);
-    });
-    return { titles, pairs, isbns };
-}
-function recIsRead(r, m) {
-    const i = isbnDigits(r.book_isbn);
-    if (i.length >= 10 && m.isbns.has(i))
-        return true;
-    const t = normStr(r.book_title);
-    if (!t)
+// What the "hide" filter covers: books finished (a reread keeps that status)
+// and books already waiting on the want list — neither needs recommending.
+function recAlreadyKnown(b) { return b.status === "finished" || b.status === "want"; }
+// Matches the board against those books the way "You might also like" matches
+// the catalogue against the shelf: the title without its series tail or
+// subtitle, so a Goodreads import's "Dune (Dune, #1)" is still "Dune", an
+// author that agrees on the surname, or a shared ISBN in either form.
+function readMatchers(books) { return shelfHasDoc((books || state.books).filter(recAlreadyKnown)); }
+function recIsRead(r, onShelf) {
+    if (!normStr(r.book_title))
         return false;
-    const a = normStr(r.book_author);
-    return a ? m.pairs.has(t + "|" + a) : m.titles.has(t);
+    return onShelf({ title: r.book_title, author_name: r.book_author ? [r.book_author] : [], isbn: r.book_isbn ? [r.book_isbn] : [] });
 }
 function openCommunity() { renderCommunity(); }
 async function renderCommunity() {
@@ -5364,7 +5349,7 @@ function drawCommunity() {
         ? `<div class="community-signin">👋 <button class="linklike" data-community-signin>Sign in</button> to vote and add your own recommendations.</div>`
         : "";
     const readNote = ((communityHideRead && hiddenRead)
-        ? `<p class="community-readnote muted">${hiddenRead} book${hiddenRead === 1 ? "" : "s"} you've read ${hiddenRead === 1 ? "is" : "are"} hidden. <button class="linklike" data-community-showread>Show ${hiddenRead === 1 ? "it" : "them"}</button></p>`
+        ? `<p class="community-readnote muted">${hiddenRead} book${hiddenRead === 1 ? "" : "s"} you've read or want to read ${hiddenRead === 1 ? "is" : "are"} hidden. <button class="linklike" data-community-showread>Show ${hiddenRead === 1 ? "it" : "them"}</button></p>`
         : "")
         + (recsCapped ? `<p class="community-readnote muted">Showing the most recent recommendations — the board has more.</p>` : "");
     if (!recs.length) {
@@ -5548,7 +5533,7 @@ async function submitRecommend() {
     // If the book is one the reader has finished, it's hidden from their own
     // board by default — say so, so a "successful but invisible" post isn't confusing.
     const hiddenFromMe = communityHideRead && recIsRead({ book_title: title, book_author: author, book_isbn: isbn }, readMatchers());
-    toast("🌟", "Recommendation shared", hiddenFromMe ? title + " — hidden on your board since you've read it, but everyone else sees it" : title);
+    toast("🌟", "Recommendation shared", hiddenFromMe ? title + " — hidden on your board since it's already on your read or want-to-read list, but everyone else sees it" : title);
     // Stay put when recommending from a book page; refresh in place when on the board.
     if (activeView === "community")
         await renderCommunity();
@@ -8754,6 +8739,6 @@ export const BookshelfAPI = {
 };
 window.BookshelfAPI = BookshelfAPI; // kept on window for console + backwards-compat
 // Pure(ish) helpers exposed for the no-build test harness (tests.html).
-window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, discoverQueries, discoverPicks, discoverTitleKey, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, shelfVerdict, seriesMatches, parseSeriesString, derived, Spines, loadShelfie, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, holdMovedTooFar, sameAccount, tokenExpired, looksLikeLapsedSession, signInAction, droppedBooks, sameShelf, loadWrapped, wrappedDefaultYear, wrappedBannerYear, coverHTML, recCardHTML };
+window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, discoverQueries, discoverPicks, discoverTitleKey, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, shelfVerdict, seriesMatches, parseSeriesString, derived, Spines, loadShelfie, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, readMatchers, recIsRead, holdMovedTooFar, sameAccount, tokenExpired, looksLikeLapsedSession, signInAction, droppedBooks, sameShelf, loadWrapped, wrappedDefaultYear, wrappedBannerYear, coverHTML, recCardHTML };
 document.addEventListener("DOMContentLoaded", init);
 // The reader used to wire up here too; it now loads on first use (see loadReader).
