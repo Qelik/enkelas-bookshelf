@@ -43,7 +43,7 @@ jobs:
       - name: Committed JS is up to date with src/
         run: |
           npm run build
-          git diff --exit-code -- app.js reader.js spines.js shelfie.js sw.js \
+          git diff --exit-code -- app.js icons.js reader.js spines.js shelfie.js wrapped.js sw.js \
             || { echo "::error::Committed JS differs from a fresh build of src/. Run 'npm run build' and commit the output."; exit 1; }
 
       - name: Preflight checklist

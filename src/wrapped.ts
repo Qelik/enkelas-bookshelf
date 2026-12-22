@@ -15,6 +15,8 @@
  * Loaded on demand from app.ts (like shelfie.js): most sessions never open it.
  */
 import type { Book, GoalSettings } from "./types.js";
+import { drawIcon, ico } from "./icons.js";
+import type { IconName } from "./icons.js";
 
 // ---------------------------------------------------------------------------
 // Facts
@@ -32,7 +34,7 @@ export interface WrappedBook {
 
 export type TimeOfDay = "morning" | "afternoon" | "evening" | "night";
 
-export interface Persona { id: string; emoji: string; title: string; blurb: string }
+export interface Persona { id: string; icon: IconName; title: string; blurb: string }
 
 export interface WrappedFacts {
   year: number;
@@ -320,6 +322,9 @@ export function wrappedYear(books: Book[], goal: Partial<GoalSettings> | null | 
   // import the "fastest finish" at zero days.
   const timed = finished
     .filter((f) => firstReadDate.get(f.book.id) === f.date.getTime() && realSessionBooks.has(f.book.id) && toDate(f.book.startedAt))
+    // Reading a book again moves startedAt past this finish, which would clamp to
+    // zero days and win "fastest".
+    .filter((f) => !((f.book.finishHistory || []).length && f.book.status === "reading") && !(f.book.readCount > 1 && toDate(f.book.startedAt)! > f.date))
     .map((f) => ({ f, days: Math.max(0, dayspan(dayKey(toDate(f.book.startedAt)!), dayKey(f.date))) }));
   let fastest: WrappedFacts["fastest"] = null, slowest: WrappedFacts["slowest"] = null;
   if (timed.length >= 2) {
@@ -380,16 +385,16 @@ export function wrappedYear(books: Book[], goal: Partial<GoalSettings> | null | 
 }
 
 const PERSONAS: Record<string, Persona> = {
-  devourer: { id: "devourer", emoji: "🔥", title: "The Devourer", blurb: "More than a book a week. Your to-read pile never stood a chance." },
-  marathoner: { id: "marathoner", emoji: "🏔", title: "The Marathoner", blurb: "Doorstoppers don't scare you. The longer the book, the better." },
-  audiophile: { id: "audiophile", emoji: "🎧", title: "The Audiophile", blurb: "Stories went everywhere with you — half your books came in through your ears." },
-  devotee: { id: "devotee", emoji: "📅", title: "The Daily Devotee", blurb: "A month or more without missing a day. Reading isn't a hobby for you, it's a habit." },
-  nightowl: { id: "nightowl", emoji: "🦉", title: "The Night Owl", blurb: "Your best chapters happen after dark." },
-  earlybird: { id: "earlybird", emoji: "🌅", title: "The Early Bird", blurb: "Pages before the world wakes up — the best part of your day." },
-  explorer: { id: "explorer", emoji: "🧭", title: "The Explorer", blurb: "Eight genres or more. You read wherever the story leads." },
-  loyalist: { id: "loyalist", emoji: "💌", title: "The Loyalist", blurb: "When you find an author you love, you stay." },
-  rereader: { id: "rereader", emoji: "🔁", title: "The Comfort Rereader", blurb: "Some books are worth more than one visit." },
-  steady: { id: "steady", emoji: "📖", title: "The Steady Page-Turner", blurb: "Book by book, page by page — a year well read." },
+  devourer: { id: "devourer", icon: "flame", title: "The Devourer", blurb: "More than a book a week. Your to-read pile never stood a chance." },
+  marathoner: { id: "marathoner", icon: "mountain", title: "The Marathoner", blurb: "Doorstoppers don't scare you. The longer the book, the better." },
+  audiophile: { id: "audiophile", icon: "headphones", title: "The Audiophile", blurb: "Stories went everywhere with you — half your books came in through your ears." },
+  devotee: { id: "devotee", icon: "calendar", title: "The Daily Devotee", blurb: "A month or more without missing a day. Reading isn't a hobby for you, it's a habit." },
+  nightowl: { id: "nightowl", icon: "moon-stars", title: "The Night Owl", blurb: "Your best chapters happen after dark." },
+  earlybird: { id: "earlybird", icon: "sunrise", title: "The Early Bird", blurb: "Pages before the world wakes up — the best part of your day." },
+  explorer: { id: "explorer", icon: "compass", title: "The Explorer", blurb: "Eight genres or more. You read wherever the story leads." },
+  loyalist: { id: "loyalist", icon: "mail-heart", title: "The Loyalist", blurb: "When you find an author you love, you stay." },
+  rereader: { id: "rereader", icon: "repeat", title: "The Comfort Rereader", blurb: "Some books are worth more than one visit." },
+  steady: { id: "steady", icon: "book", title: "The Steady Page-Turner", blurb: "Book by book, page by page — a year well read." },
 };
 /** First rule that matches wins, so the order below is the contract. */
 function personaFor(f: WrappedFacts, pageCounts: number[]): Persona {
@@ -437,6 +442,8 @@ const LOOKS: Record<string, Motif[]> = {
 /** Everything one slide says, in a form both the DOM and the canvas can draw. */
 interface CardSpec {
   kicker: string;
+  /** Drawn large above the words. */
+  icon?: IconName;
   /** The one big thing. Numbers count up on screen; words don't. */
   big?: string;
   bigCount?: number;
@@ -444,7 +451,7 @@ interface CardSpec {
   label?: string;
   lines?: string[];
   books?: WrappedBook[];
-  list?: { lead: string; text: string; sub?: string }[];
+  list?: { lead: string; icon?: IconName; text: string; sub?: string }[];
   tiles?: { num: string; label: string }[];
   quote?: { text: string; cite: string };
 }
@@ -459,11 +466,11 @@ interface Slide {
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-const TOD_WORD: Record<TimeOfDay, [string, string, string]> = {
-  morning: ["🌅", "Mornings", "the morning"],
-  afternoon: ["☀️", "Afternoons", "the afternoon"],
-  evening: ["🌆", "Evenings", "the evening"],
-  night: ["🌙", "Late nights", "the small hours"],
+const TOD_WORD: Record<TimeOfDay, [IconName, string, string]> = {
+  morning: ["sunrise", "Mornings", "the morning"],
+  afternoon: ["sun", "Afternoons", "the afternoon"],
+  evening: ["sunset-2", "Evenings", "the evening"],
+  night: ["moon", "Late nights", "the small hours"],
 };
 function num(n: number) { return Math.round(n).toLocaleString(); }
 function plural(n: number, one: string, many?: string) { return num(n) + " " + (n === 1 ? one : many || one + "s"); }
@@ -480,7 +487,7 @@ export function buildSlides(f: WrappedFacts, name: string): Slide[] {
 
   add("intro", "leather", {
     kicker: name + "'s", big: yr, bigWord: true, label: "Wrapped",
-    lines: ["Your year in books" + (f.partial ? ", so far." : "."), "Tap to begin →"],
+    lines: ["Your year in books" + (f.partial ? ", so far." : "."), "Tap to begin"],
   }, yr);
 
   {
@@ -488,7 +495,7 @@ export function buildSlides(f: WrappedFacts, name: string): Slide[] {
     if (f.goal) {
       const { target, done } = f.goal;
       lines.push(done >= target
-        ? "🎯 Goal of " + target + ": done" + (done > target ? " — and " + (done - target) + " more" : "!")
+        ? "Goal of " + target + ": done" + (done > target ? " — and " + (done - target) + " more" : "!")
         : (target - done) + " short of your goal of " + target + (f.partial ? " — there's still time" : ""));
     }
     if (f.lastYear.booksFinished > 0) {
@@ -512,7 +519,7 @@ export function buildSlides(f: WrappedFacts, name: string): Slide[] {
       if (ratio >= 2) lines.push(Math.floor(ratio) + "× your " + (f.year - 1) + " total");
       else if (pct) lines.push((pct > 0 ? "Up " : "Down ") + Math.abs(pct) + "% on " + (f.year - 1));
     }
-    if (f.minutesListened > 0) lines.push("Plus " + hoursText(f.minutesListened) + " of audiobooks 🎧");
+    if (f.minutesListened > 0) lines.push("Plus " + hoursText(f.minutesListened) + " of audiobooks");
     add("pages", "forest", { kicker: "You turned", big: num(f.pagesRead), bigCount: f.pagesRead, label: "pages", lines });
   } else if (f.minutesListened > 0) {
     const hours = Math.round(f.minutesListened / 60);
@@ -523,8 +530,8 @@ export function buildSlides(f: WrappedFacts, name: string): Slide[] {
 
   if (f.daysReading > 0) {
     const lines: string[] = [];
-    if (f.longestStreak >= 2) lines.push("🔥 Longest streak: " + f.longestStreak + " days in a row");
-    if (f.timedSessions >= 3 && f.minutesRead > 0) lines.push("⏱ " + hoursText(f.minutesRead) + " on the timer");
+    if (f.longestStreak >= 2) lines.push("Longest streak: " + f.longestStreak + " days in a row");
+    if (f.timedSessions >= 3 && f.minutesRead > 0) lines.push(hoursText(f.minutesRead) + " on the timer");
     if (f.bestDay) lines.push("Biggest day: " + plural(f.bestDay.pages, "page") + " on " + fmtDay(f.bestDay.date));
     add("days", "ocean", { kicker: "You picked up a book on", big: num(f.daysReading), bigCount: f.daysReading, label: f.daysReading === 1 ? "day" : "days", lines });
   }
@@ -542,10 +549,10 @@ export function buildSlides(f: WrappedFacts, name: string): Slide[] {
   }
 
   if (f.timeOfDay) {
-    const [emoji, word, phrase] = TOD_WORD[f.timeOfDay];
+    const [icon, word, phrase] = TOD_WORD[f.timeOfDay];
     const lines = ["Most of your sessions started in " + phrase];
     if (f.weekday !== null) lines.push("Favourite day to read: " + WEEKDAYS[f.weekday]);
-    add("rhythm", "night", { kicker: emoji + " You read best in", big: word, bigWord: true, lines });
+    add("rhythm", "night", { kicker: "You read best in", icon, big: word, bigWord: true, lines });
   }
 
   if (f.topGenres.length) {
@@ -592,10 +599,10 @@ export function buildSlides(f: WrappedFacts, name: string): Slide[] {
   if ([fm.physical, fm.ebook, fm.audio].filter((n) => n > 0).length >= 2) {
     add("formats", "ocean", {
       kicker: "How you read",
-      list: [["📖", "Paper", fm.physical], ["📱", "Ebook", fm.ebook], ["🎧", "Audio", fm.audio]]
-        .filter(([, , n]) => (n as number) > 0)
-        .sort((a, b) => (b[2] as number) - (a[2] as number))
-        .map(([e, label, n]) => ({ lead: e as string, text: label as string, sub: plural(n as number, "book") })),
+      list: ([["book", "Paper", fm.physical], ["device-mobile", "Ebook", fm.ebook], ["headphones", "Audio", fm.audio]] as [IconName, string, number][])
+        .filter(([, , n]) => n > 0)
+        .sort((a, b) => b[2] - a[2])
+        .map(([icon, label, n]) => ({ lead: "", icon, text: label, sub: plural(n, "book") })),
     });
   }
 
@@ -610,19 +617,19 @@ export function buildSlides(f: WrappedFacts, name: string): Slide[] {
 
   if (f.oldest && f.year - f.oldest.year >= 30) {
     add("oldest", "night", {
-      kicker: "⏳ Time travel", big: String(f.oldest.year), bigWord: true,
+      kicker: "Time travel", big: String(f.oldest.year), bigWord: true,
       label: f.oldest.book.title, lines: ["The oldest book you read — " + num(f.year - f.oldest.year) + " years old"],
     });
   }
 
   if (f.rereads || f.dnf) {
     const lines: string[] = [];
-    if (f.rereads) lines.push("🔁 You went back to " + plural(f.rereads, "old favourite"));
-    if (f.dnf) lines.push("🚪 You set " + num(f.dnf) + " aside. Life's too short for books you don't love.");
+    if (f.rereads) lines.push("You went back to " + plural(f.rereads, "old favourite"));
+    if (f.dnf) lines.push("You set " + num(f.dnf) + " aside. Life's too short for books you don't love.");
     add("friends", "sand", { kicker: "Old friends & fresh starts", lines });
   }
 
-  add("persona", "night", { kicker: "Your reader type", big: f.persona.emoji, bigWord: true, label: f.persona.title, lines: [f.persona.blurb] });
+  add("persona", "night", { kicker: "Your reader type", icon: f.persona.icon, label: f.persona.title, lines: [f.persona.blurb] });
 
   const listened = f.minutesListened >= 60
     ? { num: num(f.minutesListened / 60), label: "hours listened" }
@@ -636,7 +643,7 @@ export function buildSlides(f: WrappedFacts, name: string): Slide[] {
   if (f.topGenres.length) tiles.push({ num: f.topGenres[0].name, label: "top genre" });
   if (f.favourite) tiles.push({ num: f.favourite.title, label: "favourite" });
   else if (f.topAuthor) tiles.push({ num: f.topAuthor.name, label: "top author" });
-  add("outro", "leather", { kicker: name + "'s " + yr + (f.partial ? " so far" : ""), label: f.persona.emoji + " " + f.persona.title, tiles });
+  add("outro", "leather", { kicker: name + "'s " + yr + (f.partial ? " so far" : ""), label: f.persona.title, tiles });
   // The last stop: the story as a set of Instagram-story images (built by the
   // overlay once the summary is on screen, so they're ready by the time you arrive).
   add("stories", "plum", { kicker: "Made for your stories", lines: ["Tap one to share it, or share the whole set."] });
@@ -665,13 +672,14 @@ function slideHTML(s: Slide): string {
   const at = () => `style="--i:${i++}"`;
   const parts: string[] = [`<p class="wr-kicker" ${at()}>${esc(c.kicker)}</p>`];
   if (c.books && c.books.length) parts.push(`<div class="wr-covers" ${at()}>${c.books.map((b) => coverEl(b, c.books!.length === 1 ? "solo" : "")).join("")}</div>`);
+  if (c.icon) parts.push(`<div class="wr-bigicon" ${at()}>${ico(c.icon)}</div>`);
   if (c.big !== undefined) {
     const inner = c.bigCount !== undefined ? `<span data-count="${c.bigCount}">${esc(c.big)}</span>` : esc(c.big);
     parts.push(`<div class="wr-big${c.bigWord ? " word" : ""}${c.big.length > 14 ? " long" : ""}" ${at()}>${inner}</div>`);
   }
   if (c.label) parts.push(`<p class="wr-label" ${at()}>${esc(c.label)}</p>`);
   if (c.list) {
-    parts.push(`<ol class="wr-list">${c.list.map((r) => `<li ${at()}><span class="wr-lead">${esc(r.lead)}</span><span class="wr-item"><strong>${esc(r.text)}</strong>${r.sub ? `<small>${esc(r.sub)}</small>` : ""}</span></li>`).join("")}</ol>`);
+    parts.push(`<ol class="wr-list">${c.list.map((r) => `<li ${at()}><span class="wr-lead">${r.icon ? ico(r.icon) : esc(r.lead)}</span><span class="wr-item"><strong>${esc(r.text)}</strong>${r.sub ? `<small>${esc(r.sub)}</small>` : ""}</span></li>`).join("")}</ol>`);
   }
   if (c.quote) parts.push(`<blockquote class="wr-quote" ${at()}><p>${esc(c.quote.text)}</p><cite>${esc(c.quote.cite)}</cite></blockquote>`);
   if (c.tiles) parts.push(`<div class="wr-tiles" ${at()}>${c.tiles.map((t) => `<div class="wr-tile"><b${t.num.length > 9 ? ' class="sm"' : ""}>${esc(t.num)}</b><span>${esc(t.label)}</span></div>`).join("")}</div>`);
@@ -969,7 +977,6 @@ export async function drawCard(s: Slide, footer: string, brand: string): Promise
   ctx.textAlign = "center";
   ctx.fillStyle = t.ink; ctx.globalAlpha = 0.8;
   ctx.font = `700 34px ${SANS}`;
-  // Array.from splits by code point, so the 📚 survives; split("") cut it in half.
   ctx.fillText(Array.from(brand.toUpperCase()).join(String.fromCharCode(8202)), W / 2, 150);
   ctx.globalAlpha = 1;
 
@@ -984,6 +991,7 @@ export async function drawCard(s: Slide, footer: string, brand: string): Promise
     const total = n * cw + (n - 1) * gap;
     blocks.push({ h: ch + 70, draw: (y) => c.books!.forEach((b, i) => drawCover(ctx, b, covers[i], (W - total) / 2 + i * (cw + gap), y + 20, cw, ch)) });
   }
+  if (c.icon) blocks.push({ h: 270, draw: (y) => drawIcon(ctx, c.icon!, W / 2, y + 130, 210, t.ink) });
   if (c.big !== undefined) {
     const big = c.big;
     const font = (px: number) => `700 ${px}px ${SERIF}`;
@@ -1002,7 +1010,7 @@ export async function drawCard(s: Slide, footer: string, brand: string): Promise
         const ry = y + i * rowH;
         ctx.textAlign = "left";
         ctx.fillStyle = t.accent; ctx.font = `700 60px ${SERIF}`;
-        ctx.fillText(r.lead, PAD, ry + 70);
+        if (r.icon) drawIcon(ctx, r.icon, PAD + 36, ry + 52, 72, t.accent); else ctx.fillText(r.lead, PAD, ry + 70);
         ctx.fillStyle = t.ink; ctx.font = `600 52px ${SERIF}`;
         ctx.fillText(lines(ctx, r.text, maxW - 130, 1)[0] || "", PAD + 130, ry + 62);
         if (r.sub) { ctx.globalAlpha = 0.8; ctx.font = `400 34px ${SANS}`; ctx.fillText(lines(ctx, r.sub, maxW - 130, 1)[0] || "", PAD + 130, ry + 108); ctx.globalAlpha = 1; }
@@ -1069,7 +1077,7 @@ export interface WrappedHost {
    *  next year's in December would replace the current goal while there are
    *  still weeks of it left. Shown only on the year just before it. */
   goalYear: number | null;
-  toast: (emoji: string, title: string, sub?: string) => void;
+  toast: (icon: IconName, title: string, sub?: string) => void;
   download: (name: string, blob: Blob) => void;
   exportMarkdown: (year: number) => void;
   openYear: (year: number) => void;
@@ -1086,7 +1094,7 @@ export function showWrapped(root: HTMLElement, facts: WrappedFacts, host: Wrappe
   closeWrapped();
   const slides = buildSlides(facts, host.name);
   const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const brand = "📚 " + facts.year + " Wrapped";
+  const brand = facts.year + " Wrapped";
   let index = 0, paused = false, sharing = false, downAt = 0, downX = 0, downY = 0, suppressUntil = 0, holdTimer = 0;
   const opener = document.activeElement as HTMLElement | null;
 
@@ -1096,8 +1104,8 @@ export function showWrapped(root: HTMLElement, facts: WrappedFacts, host: Wrappe
       <div class="wr-progress">${slides.map(() => `<span class="wr-seg"><i></i></span>`).join("")}</div>
       <div class="wr-top">
         <span class="wr-brand">${esc(brand)}</span>
-        <button class="wr-icon" data-wr="share" aria-label="Share this slide" title="Share this slide">⤴</button>
-        <button class="wr-icon" data-wr="close" aria-label="Close Wrapped" title="Close">✕</button>
+        <button class="wr-icon" data-wr="share" aria-label="Share this slide" title="Share this slide">${ico("share")}</button>
+        <button class="wr-icon" data-wr="close" aria-label="Close Wrapped" title="Close">${ico("x")}</button>
       </div>
       <button class="wr-zone wr-prev" data-wr="prev" aria-label="Previous slide"></button>
       <button class="wr-zone wr-next" data-wr="next" aria-label="Next slide"></button>
@@ -1167,7 +1175,8 @@ export function showWrapped(root: HTMLElement, facts: WrappedFacts, host: Wrappe
     const all = slideEl.querySelector<HTMLButtonElement>('[data-wr="share-all"]');
     if (all) {
       all.disabled = storiesBusy || !stories.length;
-      all.textContent = storiesBusy ? "Preparing your images…" : (canShareFiles ? "📤 Share all " : "⬇ Download all ") + stories.length;
+      if (storiesBusy) all.textContent = "Preparing your images…";
+      else all.innerHTML = (canShareFiles ? ico("share") + " Share all " : ico("download") + " Download all ") + stories.length;
     }
   }
   async function shareFiles(items: { kind: string; blob: Blob }[]) {
@@ -1178,7 +1187,7 @@ export function showWrapped(root: HTMLElement, facts: WrappedFacts, host: Wrappe
       catch (e: any) { if (e && e.name === "AbortError") return; /* fall through to downloads */ }
     }
     items.forEach((it) => host.download(fname(it.kind), it.blob));
-    host.toast("🖼", items.length > 1 ? items.length + " images saved" : "Image saved", "Story-sized (1080×1920), ready for Instagram.");
+    host.toast("photo", items.length > 1 ? items.length + " images saved" : "Image saved", "Story-sized (1080×1920), ready for Instagram.");
   }
   /** Paint the slide's background onto the stage, at up to 2× for sharpness. */
   function paintStage(sl: Slide) {
@@ -1215,9 +1224,9 @@ export function showWrapped(root: HTMLElement, facts: WrappedFacts, host: Wrappe
     return `<div class="wr-stories"></div>
       <div class="wr-actions">
         <button class="wr-btn primary" data-wr="share-all" disabled>Preparing your images…</button>
-        <button class="wr-btn" data-wr="restart">↺ Watch again</button>
-        <button class="wr-btn" data-wr="markdown">⬇ ${facts.year} journal (.md)</button>
-        ${host.goalYear !== null && facts.year === host.goalYear - 1 ? `<button class="wr-btn" data-wr="goal">🎯 Set a ${host.goalYear} goal</button>` : ""}
+        <button class="wr-btn" data-wr="restart">${ico("rotate")} Watch again</button>
+        <button class="wr-btn" data-wr="markdown">${ico("download")} ${facts.year} journal (.md)</button>
+        ${host.goalYear !== null && facts.year === host.goalYear - 1 ? `<button class="wr-btn" data-wr="goal">${ico("target")} Set a ${host.goalYear} goal</button>` : ""}
       </div>
       ${others.length ? `<div class="wr-years"><span>Other years</span>${others.map((y) => `<button class="wr-chip" data-wr-year="${y}">${y}</button>`).join("")}</div>` : ""}`;
   }
@@ -1260,7 +1269,7 @@ export function showWrapped(root: HTMLElement, facts: WrappedFacts, host: Wrappe
     try {
       setPaused(true);
       const blob = await cardBlob(s);
-      if (!blob) { host.toast("⚠️", "Couldn't create the image"); return; }
+      if (!blob) { host.toast("alert-triangle", "Couldn't create the image"); return; }
       await shareFiles([{ kind: s.kind, blob }]);
     } finally {
       sharing = false;

@@ -492,6 +492,85 @@ TD2=$(printf '%s' "$R" | json "['token']")
 check "…and the new account inherits nothing" "None" "$(curl -s "$BASE/api/data" -H "authorization: Bearer $TD2" | json "['blob']")"
 
 if [ "$CLUBS_ON" = "True" ]; then
+  say "A full board"
+  # D1 takes 100 values per query; the board used to pass one per recommendation.
+  local_sql() { (cd "$DIR" && npx wrangler d1 execute enkelas-clubs --local --config wrangler.toml --command "$1" >/dev/null 2>&1); }
+  local_sql "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<150) INSERT INTO recs (id,category,book_title,created_by,created_at) SELECT 'bulk-'||i,'Bulk','Bulk '||i,'bulk-user','2099-01-01' FROM n; INSERT INTO rec_votes (rec_id,uid,vote,created_at) VALUES ('bulk-1','a',1,'x'),('bulk-150','a',1,'x'),('bulk-150','b',1,'x')"
+  R=$(curl -s "$BASE/api/recs" -H "authorization: Bearer $T1" | python3 -c "import sys,json;r={x['id']:x['up'] for x in json.load(sys.stdin)['recs']};print(len([k for k in r if k.startswith('bulk-')]),r['bulk-1'],r['bulk-150'],r['bulk-75'])" 2>/dev/null)
+  check "a board past 100 recommendations loads, votes and all" "150 1 2 0" "$R"
+  local_sql "DELETE FROM recs WHERE created_by='bulk-user'; DELETE FROM rec_votes WHERE rec_id LIKE 'bulk-%'"
+
+  say "Reader profiles"
+  # Names and passwords unrelated, as below. Register returns the uid too.
+  reg() { curl -s -X POST "$BASE/api/register" -H 'content-type: application/json' -d "{\"email\":\"$1-$STAMP@test.local\",\"fullName\":\"$2\",\"password\":\"$3\"}"; }
+  prof() { curl -s -X PUT "$BASE/api/profile" -H "authorization: Bearer $1" -H 'content-type: application/json' -d "$2"; }
+  code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+  R=$(reg pia "Pia Lark Surname" "orchid-kettle-41"); PT=$(printf '%s' "$R" | json "['token']"); PU=$(printf '%s' "$R" | json "['user']['id']")
+  R=$(reg vik "Vik Dorn" "saddle-comet-52"); VT=$(printf '%s' "$R" | json "['token']"); VU=$(printf '%s' "$R" | json "['user']['id']")
+  [ -n "$PT" ] && [ -n "$VT" ] && pass "register two readers" || fail "register two readers"
+  R=$(code "$BASE/api/profile"); check "profiles need an account → 401" "401" "$R"
+  R=$(curl -s "$BASE/api/profile" -H "authorization: Bearer $PT"); check "a new account has no profile" "None" "$(printf '%s' "$R" | json "['profile']")"
+  R=$(code -X PUT "$BASE/api/profile" -H "authorization: Bearer $PT" -H 'content-type: application/json' -d '{"bio":"no name yet"}'); check "a profile needs a name → 400" "400" "$R"
+  R=$(prof "$PT" '{"name":"Pia","bio":"Reads at night"}'); check "saving one keeps it private" "False" "$(printf '%s' "$R" | json "['profile']['isPublic']")"
+  R=$(code "$BASE/api/profiles/$PU" -H "authorization: Bearer $VT"); check "a private profile → 404 for others" "404" "$R"
+  CARD='{"reading":[{"title":"Emma","author":"Jane Austen","cover":"https://covers.openlibrary.org/b/id/1-L.jpg","pct":140,"review":"SECRET"},{"title":"Tracked","author":"X","cover":"https://evil.example/p.png","pct":5},{"title":"see https://spam.example","author":"X"}],"favourites":[{"title":"Dune","author":"Frank Herbert"}],"stats":{"read":12,"year":2026,"readThisYear":3},"notes":"SECRET"}'
+  R=$(prof "$PT" "{\"card\":$CARD}"); check "a card sent while private isn't stored" "None" "$(printf '%s' "$R" | json "['profile']['card']")"
+  R=$(prof "$PT" "{\"isPublic\":true,\"card\":$CARD}"); check "going public stores the card" "True" "$(printf '%s' "$R" | json "['profile']['isPublic']")"
+  P=$(curl -s "$BASE/api/profiles/$PU" -H "authorization: Bearer $VT"); check "another reader can open it" "Pia" "$(printf '%s' "$P" | json "['profile']['name']")"
+  R=$(code "$BASE/api/profiles/$PU"); check "…but not without signing in" "401" "$R"
+  case "$P" in *SECRET*|*Surname*|*test.local*|*prefs*) fail "nothing private leaks into it";; *) pass "nothing private leaks into it";; esac
+  check "progress is clamped to 0–100" "100" "$(printf '%s' "$P" | json "['profile']['card']['reading'][0]['pct']")"
+  check "a cover from an unknown host is dropped" "" "$(printf '%s' "$P" | json "['profile']['card']['reading'][1]['cover']")"
+  check "a title carrying a link is left out" "2" "$(printf '%s' "$P" | json "['profile']['card']['reading'].__len__()")"
+  R=$(code -X PUT "$BASE/api/profile" -H "authorization: Bearer $PT" -H 'content-type: application/json' -d '{"bio":"buy at https://spam.example"}'); check "a link in the bio → 422" "422" "$R"
+  R=$(code -X PUT "$BASE/api/profile" -H "authorization: Bearer $PT" -H 'content-type: application/json' -d '{"avatar":"data:image/svg+xml;base64,PHN2Zz4="}'); check "a photo that isn't a JPEG → 400" "400" "$R"
+  R=$(code -X PUT "$BASE/api/profile" -H "authorization: Bearer $PT" -H 'content-type: application/json' -d '{"avatar":"data:image/jpeg;base64,PHN2Zz4="}'); check "…nor one only labelled JPEG → 400" "400" "$R"
+  R=$(prof "$PT" '{"avatar":"data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2Q=="}'); check "a JPEG is accepted" "True" "$(printf '%s' "$R" | json "['ok']")"
+  check "…and leaves the rest alone" "Reads at night" "$(printf '%s' "$R" | json "['profile']['bio']")"
+  R=$(curl -s -X POST "$BASE/api/recs" -H "authorization: Bearer $PT" -H 'content-type: application/json' -d '{"bookTitle":"Profiled Book","category":"Fantasy","displayName":"Pia Lark"}')
+  R=$(curl -s "$BASE/api/recs" -H "authorization: Bearer $VT" | python3 -c "import sys,json;d=json.load(sys.stdin);print([r['has_profile'] for r in d['recs'] if r['book_title']=='Profiled Book'])" 2>/dev/null); check "the board marks readers who can be opened" "[True]" "$R"
+  R=$(curl -s "$BASE/api/recs" | python3 -c "import sys,json;d=json.load(sys.stdin);print([r['has_profile'] for r in d['recs'] if r['book_title']=='Profiled Book'])" 2>/dev/null); check "…but not to someone signed out" "[False]" "$R"
+  P=$(curl -s "$BASE/api/profiles/$PU" -H "authorization: Bearer $VT"); check "their recommendations are on the profile" "Profiled Book" "$(printf '%s' "$P" | json "['recs'][0]['book_title']")"
+  # The board needs no account, so a full name on it is public.
+  named() { curl -s "$BASE/api/recs" | python3 -c "import sys,json;print([r['created_name'] for r in json.load(sys.stdin)['recs'] if r['book_title']=='Profiled Book'][0])" 2>/dev/null; }
+  check "the board gives out a first name only" "Pia" "$(named)"
+  local_sql "UPDATE recs SET created_name='Pia Lark' WHERE book_title='Profiled Book'"
+  check "…for names stored before that too" "Pia" "$(named)"
+  # Blocking works in both directions here: neither sees the other.
+  posts() { curl -s "$BASE/api/recs" -H "authorization: Bearer $1" | python3 -c "import sys,json;print(len([r for r in json.load(sys.stdin)['recs'] if r['book_title']=='Profiled Book']))" 2>/dev/null; }
+  curl -s -X POST "$BASE/api/blocks" -H "authorization: Bearer $PT" -H 'content-type: application/json' -d "{\"uid\":\"$VU\"}" >/dev/null
+  R=$(code "$BASE/api/profiles/$PU" -H "authorization: Bearer $VT"); check "a reader you blocked can't open yours → 404" "404" "$R"
+  check "…nor see what you recommend" "0" "$(posts "$VT")"
+  curl -s -X DELETE "$BASE/api/blocks/$VU" -H "authorization: Bearer $PT" >/dev/null
+  curl -s -X POST "$BASE/api/blocks" -H "authorization: Bearer $VT" -H 'content-type: application/json' -d "{\"uid\":\"$PU\"}" >/dev/null
+  R=$(code "$BASE/api/profiles/$PU" -H "authorization: Bearer $VT"); check "…and you can't open theirs → 404" "404" "$R"
+  R=$(curl -s "$BASE/api/blocks" -H "authorization: Bearer $VT"); check "the block list has names to undo by" "Pia" "$(printf '%s' "$R" | json "['blocks'][0]['name']")"
+  curl -s -X DELETE "$BASE/api/blocks/$PU" -H "authorization: Bearer $VT" >/dev/null
+  # Hiding a book on one device; another still has the old choices and sends its card.
+  R=$(prof "$PT" '{"prefs":{"hidden":["b1"]},"basePrefs":{},"card":{"reading":[]}}'); check "hiding a book is saved" "b1" "$(printf '%s' "$R" | json "['profile']['prefs']['hidden'][0]")"
+  R=$(code -X PUT "$BASE/api/profile" -H "authorization: Bearer $PT" -H 'content-type: application/json' -d "{\"basePrefs\":{},\"card\":$CARD}"); check "a card built from older choices → 409" "409" "$R"
+  R=$(prof "$PT" "{\"basePrefs\":{},\"prefs\":{},\"card\":$CARD}"); check "…and so are the older choices themselves, with the current ones sent back" "b1" "$(printf '%s' "$R" | json "['profile']['prefs']['hidden'][0]")"
+  P=$(curl -s "$BASE/api/profiles/$PU" -H "authorization: Bearer $VT"); check "…so the book stays hidden" "0" "$(printf '%s' "$P" | json "['profile']['card']['reading'].__len__()")"
+  R=$(prof "$PT" "{\"basePrefs\":{\"hidden\":[\"b1\"]},\"prefs\":{},\"card\":$CARD}"); check "the latest choices can be changed" "True" "$(printf '%s' "$R" | json "['ok']")"
+  # Going private erases the card, and a late background refresh can't bring it back.
+  R=$(prof "$PT" '{"isPublic":false}'); check "going private erases the card" "None" "$(printf '%s' "$R" | json "['profile']['card']")"
+  R=$(prof "$PT" "{\"card\":$CARD}"); check "a late refresh can't bring it back" "None" "$(printf '%s' "$R" | json "['profile']['card']")"
+  R=$(code -X POST "$BASE/api/profiles/$PU/report" -H "authorization: Bearer $VT" -H 'content-type: application/json' -d '{"reason":"spam"}'); check "a private profile can't be reported → 404" "404" "$R"
+  R=$(prof "$PT" "{\"isPublic\":true,\"card\":$CARD}")
+  R=$(code -X POST "$BASE/api/profiles/$PU/report" -H "authorization: Bearer $PT" -H 'content-type: application/json' -d '{"reason":"spam"}'); check "you can't report yourself → 404" "404" "$R"
+  for t in "$VT" "$T1" "$T2"; do R=$(curl -s -X POST "$BASE/api/profiles/$PU/report" -H "authorization: Bearer $t" -H 'content-type: application/json' -d '{"reason":"harassment"}'); done
+  check "three different reporters hide it" "True" "$(printf '%s' "$R" | json "['hidden']")"
+  R=$(code "$BASE/api/profiles/$PU" -H "authorization: Bearer $VT"); check "…from everyone" "404" "$R"
+  # A moderator looks, finds nothing wrong and restores it.
+  local_sql "UPDATE profiles SET hidden=0 WHERE uid='$PU'; UPDATE reports SET status='actioned' WHERE target_id='$PU'"
+  report() { curl -s -X POST "$BASE/api/profiles/$PU/report" -H "authorization: Bearer $1" -H 'content-type: application/json' -d '{"reason":"other"}' | json "['hidden']"; }
+  R=$(report "$VT"); check "one more report doesn't hide what was restored" "False" "$R"
+  R=$(cd "$DIR" && npx wrangler d1 execute enkelas-clubs --local --config wrangler.toml --json --command "SELECT COUNT(*) AS n FROM reports WHERE target_id='$PU' AND status='open'" 2>/dev/null | json "[0]['results'][0]['n']"); check "…but is back in the queue" "1" "$R"
+  R=$(report "$T1"); R=$(report "$T2"); check "three new ones do hide it" "True" "$R"
+  R=$(prof "$PT" '{"isPublic":true}'); check "…and switching it on again doesn't lift that" "True" "$(printf '%s' "$R" | json "['profile']['hidden']")"
+  R=$(curl -s -X DELETE "$BASE/api/account" -H "authorization: Bearer $PT" -H 'content-type: application/json' -d '{"password":"orchid-kettle-41"}'); check "deleting the account works with a profile" "True" "$(printf '%s' "$R" | json "['ok']")"
+  R=$(cd "$DIR" && npx wrangler d1 execute enkelas-clubs --local --config wrangler.toml --json --command "SELECT COUNT(*) AS n FROM profiles WHERE uid='$PU'" 2>/dev/null | json "[0]['results'][0]['n']"); check "…and takes the profile with it" "0" "$R"
+
   # Hosting is not ownership of the conversation. A host who deletes their account
   # must hand the club to the earliest-joined member, not take five other people's
   # half-read book with them.
@@ -510,6 +589,12 @@ if [ "$CLUBS_ON" = "True" ]; then
   HCLUB=$(printf '%s' "$R" | json "['clubId']"); HCODE=$(printf '%s' "$R" | json "['joinCode']")
   curl -s -X POST "$BASE/api/clubs/join" -H "authorization: Bearer $TM" -H 'content-type: application/json' -d "{\"joinCode\":\"$HCODE\",\"displayName\":\"Heir\"}" >/dev/null
   curl -s -X POST "$BASE/api/clubs/$HCLUB/comments" -H "authorization: Bearer $TH" -H 'content-type: application/json' -d '{"body":"host says hello","posPct":0}' >/dev/null
+  seen() { curl -s "$BASE/api/clubs/$HCLUB/comments" -H "authorization: Bearer $TM" | json "['comments'].__len__()"; }
+  MU=$(curl -s "$BASE/api/clubs/$HCLUB" -H "authorization: Bearer $TM" | json "['me']['uid']")
+  check "a club member reads the host's comment" "1" "$(seen)"
+  curl -s -X POST "$BASE/api/blocks" -H "authorization: Bearer $TH" -H 'content-type: application/json' -d "{\"uid\":\"$MU\"}" >/dev/null
+  check "…but not once the host has blocked them" "0" "$(seen)"
+  curl -s -X DELETE "$BASE/api/blocks/$MU" -H "authorization: Bearer $TH" >/dev/null
   curl -s -X DELETE "$BASE/api/account" -H "authorization: Bearer $TH" -H 'content-type: application/json' -d '{"password":"granite-lantern-7"}' >/dev/null
   R=$(curl -s "$BASE/api/clubs/$HCLUB" -H "authorization: Bearer $TM")
   check "the club outlives its host" "Inherited Book" "$(printf '%s' "$R" | json "['club']['book_title']")"

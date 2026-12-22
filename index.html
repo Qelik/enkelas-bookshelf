@@ -24,7 +24,7 @@
   <link rel="preconnect" href="https://covers.openlibrary.org" />
   <link rel="preconnect" href="https://openlibrary.org" />
   <link rel="stylesheet" href="styles.css" />
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E📚%3C/text%3E%3C/svg%3E" />
+  <link rel="icon" href="icon-192.png" />
   <!-- PWA: installable + offline + persistent storage on phones -->
   <link rel="manifest" href="manifest.json" />
   <meta name="theme-color" content="#9c5b3a" />
@@ -37,27 +37,14 @@
 <body>
   <header class="app-header">
     <div class="brand">
-      <span class="brand-mark">📚</span>
+      <span class="brand-mark"><i class="ico" data-ico="books"></i></span>
       <div>
         <h1 id="app-title">Enkela's Bookshelf</h1>
         <p class="tagline">Track every page, celebrate every milestone.</p>
       </div>
     </div>
-    <div class="data-menu">
-      <div class="account-wrap" id="account-wrap" style="display:none">
-        <button id="btn-account" class="ghost" title="Sign in to sync across devices">👤 Sign in</button>
-        <div class="account-menu" id="account-menu" hidden>
-          <div class="am-name" id="am-name"></div>
-          <button class="am-item" id="am-sync">🔄 Sync now</button>
-          <button class="am-item" id="am-settings">⚙️ Settings &amp; backups</button>
-          <button class="am-item" id="am-password">🔑 Change password</button>
-          <button class="am-item" id="am-signout">Sign out</button>
-        </div>
-      </div>
-      <button id="btn-theme" class="ghost" title="Toggle dark mode" aria-label="Toggle dark mode">🌙</button>
-      <button id="btn-settings" class="ghost" title="Settings, backups &amp; data safety" aria-label="Settings">⚙️</button>
-      <span id="storage-status" class="storage-status" role="button" tabindex="0" title="Sync &amp; storage — tap for settings"></span>
-    </div>
+    <!-- Only shown when syncing or saving needs the reader; the rest lives on the Profile page. -->
+    <button type="button" id="storage-status" class="storage-status" hidden></button>
   </header>
 
   <section class="stats-strip" id="stats-strip"><!-- rendered by JS --></section>
@@ -70,12 +57,12 @@
     <section class="view" id="view-reading">
       <!-- December only: stays until 31 Dec, then Wrapped lives in Progress › Stats -->
       <div class="wrapped-banner" id="wrapped-banner" hidden></div>
-      <div class="view-head">
+      <div class="view-head vh-row">
         <h2>Currently Reading</h2>
         <div class="head-controls">
-          <input type="search" id="reading-search" class="input search" placeholder="🔍 Search title, author, tag" />
-          <button class="ghost" id="btn-ereader" title="Read your own ePub files right here">📖 eReader</button>
-          <button class="primary" data-add="reading">＋ Add a book</button>
+          <input type="search" id="reading-search" class="input search" placeholder="Search title, author, tag" />
+          <button class="ghost" id="btn-ereader" title="Read your own ePub files right here" aria-label="eReader"><i class="ico" data-ico="book"></i><span class="btn-word"> eReader</span></button>
+          <button class="primary" data-add="reading" aria-label="Add a book"><i class="ico" data-ico="plus"></i> Add<span class="wide"> a book</span></button>
         </div>
       </div>
       <div class="card-grid" id="reading-list"></div>
@@ -84,15 +71,14 @@
 
     <!-- WANT TO READ -->
     <section class="view" id="view-want" hidden>
-      <div class="view-head">
+      <div class="view-head vh-row">
         <h2>Want to Read</h2>
         <div class="head-controls">
-          <input type="search" id="want-search" class="input search" placeholder="🔍 Search title, author, tag" />
-          <button class="ghost" id="btn-giftlist" title="Share a list of books you'd love to be gifted">🎁 Gift list</button>
-          <button class="primary" data-add="want">＋ Add to list</button>
+          <input type="search" id="want-search" class="input search" placeholder="Search title, author, tag" />
+          <button class="ghost" id="btn-giftlist" title="Share a list of books you'd love to be gifted" aria-label="Gift list"><i class="ico" data-ico="gift"></i><span class="btn-word"> Gift list</span></button>
+          <button class="primary" data-add="want" aria-label="Add to your list"><i class="ico" data-ico="plus"></i> Add<span class="wide"> to list</span></button>
         </div>
       </div>
-      <div id="read-next"></div>
       <div id="discover"></div>
       <div class="card-grid" id="want-list"></div>
       <p class="empty" id="want-empty" hidden></p>
@@ -100,23 +86,25 @@
 
     <!-- LIBRARY -->
     <section class="view" id="view-library" hidden>
-      <div class="view-head">
+      <div class="view-head vh-row vh-library">
         <h2>Library</h2>
         <div class="head-controls">
-          <input type="search" id="library-search" class="input search" placeholder="🔍 Search title, author, tag" />
+          <input type="search" id="library-search" class="input search" placeholder="Search title, author, tag" />
+          <button type="button" class="ghost" id="library-filter-btn" aria-expanded="false" aria-controls="library-filters"><i class="ico" data-ico="filter"></i> Filters</button>
+          <div class="lib-filters" id="library-filters">
           <select id="library-tag" class="select"><option value="">All genres</option></select>
           <select id="library-collection" class="select"><option value="">All shelves</option></select>
           <select id="library-format" class="select">
             <option value="">Any format</option>
-            <option value="physical">📖 Physical</option>
-            <option value="ebook">📱 E-book</option>
-            <option value="audio">🎧 Audiobook</option>
+            <option value="physical">Physical</option>
+            <option value="ebook">E-book</option>
+            <option value="audio">Audiobook</option>
           </select>
           <select id="library-rating" class="select">
             <option value="">Any rating</option>
-            <option value="5">★ 5 only</option>
-            <option value="4">★ 4 & up</option>
-            <option value="3">★ 3 & up</option>
+            <option value="5">5 stars</option>
+            <option value="4">4 stars and up</option>
+            <option value="3">3 stars and up</option>
           </select>
           <select id="library-sort" class="select">
             <option value="finished-desc">Recently finished</option>
@@ -125,13 +113,14 @@
             <option value="pages-desc">Longest</option>
             <option value="title-asc">Title A–Z</option>
           </select>
-          <div class="view-toggle" id="library-view-toggle" role="group" aria-label="Library layout">
-            <button type="button" data-libview="grid" class="active" title="Grid">▦</button>
-            <button type="button" data-libview="shelf" title="Bookshelf">📚</button>
-            <button type="button" data-libview="author" title="By author">✍️</button>
-            <button type="button" data-libview="series" title="Series progress">＃</button>
           </div>
-          <button class="primary" data-add="finished">＋ Add a read book</button>
+          <div class="view-toggle" id="library-view-toggle" role="group" aria-label="Library layout">
+            <button type="button" data-libview="grid" class="active" title="Grid" aria-label="Grid"><i class="ico" data-ico="layout-grid"></i></button>
+            <button type="button" data-libview="shelf" title="Bookshelf" aria-label="Bookshelf"><i class="ico" data-ico="books"></i></button>
+            <button type="button" data-libview="author" title="By author" aria-label="By author"><i class="ico" data-ico="user"></i></button>
+            <button type="button" data-libview="series" title="Series progress" aria-label="Series progress"><i class="ico" data-ico="list-numbers"></i></button>
+          </div>
+          <button class="primary" data-add="finished" aria-label="Add a read book"><i class="ico" data-ico="plus"></i> Add<span class="wide"> a read book</span></button>
         </div>
       </div>
       <div id="library-list"></div>
@@ -143,19 +132,19 @@
       <div class="view-head">
         <h2>Books I Own</h2>
         <div class="head-controls">
-          <button class="ghost" id="btn-scan-check" title="Scan a barcode in the shop to see if you already have it">📷 Scan to check</button>
-          <button class="ghost" id="btn-shelfie" title="Photograph a whole shelf and add the books it finds">🗄 Scan a shelf</button>
+          <button class="ghost" id="btn-scan-check" title="Scan a barcode in the shop to see if you already have it"><i class="ico" data-ico="camera"></i> Scan to check</button>
+          <button class="ghost" id="btn-shelfie" title="Photograph a whole shelf and add the books it finds"><i class="ico" data-ico="scan"></i> Scan a shelf</button>
         </div>
       </div>
       <p class="own-hint">Your physical shelf at home — search or scan in the bookshop so you never buy a book twice.</p>
       <input type="search" id="owned-search" class="input search" placeholder="Search title, author, tag…" />
       <div class="owned-filters">
-        <select id="owned-location" class="select" hidden><option value="">📍 Anywhere</option></select>
-        <button id="owned-unread-btn" class="ghost" aria-pressed="false" hidden>📖 Unread</button>
+        <select id="owned-location" class="select" hidden><option value="">Anywhere</option></select>
+        <button id="owned-unread-btn" class="ghost" aria-pressed="false" hidden><i class="ico" data-ico="book"></i> Unread</button>
       </div>
       <div id="owned-check-result" hidden></div>
       <div id="owned-lent-wrap" hidden>
-        <h3 class="own-elsewhere-h">📤 Currently lent out</h3>
+        <h3 class="own-elsewhere-h">Currently lent out</h3>
         <div class="card-grid library" id="owned-lent"></div>
       </div>
       <p id="owned-count" class="muted"></p>
@@ -209,7 +198,7 @@
       </div>
       <div class="goal-extra" id="goal-extra"></div>
       <div class="ach-group">
-        <h3>🎯 Reading challenges <span id="challenge-count" class="muted"></span></h3>
+        <h3>Reading challenges <span id="challenge-count" class="muted"></span></h3>
         <div class="badge-grid" id="challenges"></div>
       </div>
     </section>
@@ -219,9 +208,9 @@
       <div class="view-head">
         <h2>Reading Stats</h2>
         <div class="head-controls">
-          <button class="ghost" id="btn-snapshot">📸 Share snapshot</button>
-          <button class="ghost" id="btn-month-recap">📅 Monthly recap</button>
-          <button class="primary" id="btn-wrapped">✨ Wrapped</button>
+          <button class="ghost" id="btn-snapshot"><i class="ico" data-ico="camera"></i> Share snapshot</button>
+          <button class="ghost" id="btn-month-recap"><i class="ico" data-ico="calendar"></i> Monthly recap</button>
+          <button class="primary" id="btn-wrapped"><i class="ico" data-ico="sparkles"></i> Wrapped</button>
         </div>
       </div>
       <div class="insights" id="insights"></div>
@@ -250,7 +239,7 @@
       <div class="view-head"><h2>Achievements</h2></div>
       <div class="goal-metric" id="ach-summary"></div>
       <div class="ach-group" id="ach-nearly" hidden>
-        <h3>🎯 Almost there</h3>
+        <h3>Almost there</h3>
         <div class="badge-grid" id="badges-nearly"></div>
       </div>
       <!-- One group per BADGE_GROUPS entry, built in renderAchievements() so a
@@ -262,26 +251,109 @@
     <section class="view" id="view-community" hidden>
       <div class="view-head community-head">
         <div>
-          <h2>🌟 Community recommendations</h2>
+          <h2>Community recommendations</h2>
           <p class="muted community-intro">Books readers vouch for, by category. Vote whether each is worth reading — books you've already read or want to read are hidden.</p>
         </div>
-        <button class="primary" id="btn-recommend">＋ Recommend a book</button>
+        <button class="primary" id="btn-recommend"><i class="ico" data-ico="plus"></i> Recommend a book</button>
       </div>
       <div class="community-controls">
         <select class="select" id="community-category" aria-label="Filter by category"><option value="">All categories</option></select>
         <select class="select" id="community-sort" aria-label="Sort recommendations">
-          <option value="top">🔝 Top voted</option>
-          <option value="new">🆕 Newest</option>
+          <option value="top">Top voted</option>
+          <option value="new">Newest</option>
         </select>
         <label class="own-check community-toggle"><input type="checkbox" id="community-hide-read" checked /> Hide books I've read or want to read</label>
       </div>
       <div id="community-body"><p class="muted">Loading recommendations…</p></div>
     </section>
 
+    <!-- PROFILE: who you are to other readers, then everything about your account and data -->
+    <section class="view" id="view-profile" hidden>
+      <div id="profile-card" class="profile-card"></div>
+
+      <h3 class="pf-h">Settings</h3>
+      <div class="settings-list" id="profile-settings">
+        <details class="set" id="set-account">
+          <summary><span class="set-ico" aria-hidden="true"><i class="ico" data-ico="cloud"></i></span><span class="set-name">Account &amp; sync</span><span class="set-note" id="set-account-note"></span></summary>
+          <div class="set-body">
+            <p class="settings-account" id="settings-account"></p>
+            <div class="settings-sync">
+              <span class="settings-sync-badge" id="settings-sync-badge"></span>
+              <span class="muted" id="settings-last-sync"></span>
+            </div>
+            <div class="settings-actions" id="settings-account-actions"></div>
+            <div class="settings-actions">
+              <button id="btn-conflicts" class="ghost" title="What happened when two devices disagreed"><i class="ico" data-ico="history"></i> Sync conflict history</button>
+            </div>
+            <div id="blocked-readers"></div>
+          </div>
+        </details>
+
+        <details class="set" id="set-look">
+          <summary><span class="set-ico" aria-hidden="true"><i class="ico" data-ico="palette"></i></span><span class="set-name">Appearance</span><span class="set-note" id="set-look-note"></span></summary>
+          <div class="set-body"><div class="settings-actions"><button id="btn-theme" class="ghost"><i class="ico" data-ico="moon"></i> Switch to dark mode</button></div></div>
+        </details>
+
+        <details class="set" id="set-data">
+          <summary><span class="set-ico" aria-hidden="true"><i class="ico" data-ico="lifebuoy"></i></span><span class="set-name">Backups &amp; import</span><span class="set-note" id="set-data-note"></span></summary>
+          <div class="set-body">
+            <div class="backup-health" id="backup-health"></div>
+            <p class="muted" id="settings-data-hint"></p>
+            <div class="settings-actions">
+              <button id="btn-export" class="ghost" title="Download your whole library as a JSON file"><i class="ico" data-ico="download"></i> Export backup</button>
+              <button id="btn-export-full" class="ghost" title="One file with everything: books, settings, and the ePubs in your eReader"><i class="ico" data-ico="package"></i> Export everything</button>
+              <button id="btn-import" class="ghost" title="Restore your library from a JSON backup (either kind)"><i class="ico" data-ico="upload"></i> Import backup</button>
+              <button id="btn-goodreads" class="ghost" title="Import your Goodreads library (CSV export)"><i class="ico" data-ico="file-import"></i> Import Goodreads CSV</button>
+              <button id="btn-connect-file" class="ghost" title="Read &amp; write a bookshelf.json file on your computer"><i class="ico" data-ico="link"></i> Connect a file</button>
+            </div>
+            <input type="file" id="import-input" accept="application/json,.json" hidden />
+            <input type="file" id="goodreads-input" hidden />
+          </div>
+        </details>
+
+        <details class="set" id="set-clubs">
+          <summary><span class="set-ico" aria-hidden="true"><i class="ico" data-ico="users"></i></span><span class="set-name">Reading clubs</span><span class="set-note">With friends</span></summary>
+          <div class="set-body">
+            <p class="muted">Tiny, private, spoiler-safe book clubs — comments unlock for each friend only as they reach that point in the book.</p>
+            <div class="settings-actions"><button id="btn-clubs" class="ghost"><i class="ico" data-ico="users"></i> Open reading clubs</button></div>
+          </div>
+        </details>
+
+        <details class="set" id="set-health">
+          <summary><span class="set-ico" aria-hidden="true"><i class="ico" data-ico="stethoscope"></i></span><span class="set-name">Library health</span><span class="set-note" id="set-health-note"></span></summary>
+          <div class="set-body">
+            <p class="muted">Find books missing covers, authors, genres or dates — and fix them in a couple of taps.</p>
+            <div class="settings-actions"><button id="btn-shelf-doctor" class="ghost"><i class="ico" data-ico="stethoscope"></i> Open Shelf Doctor</button></div>
+          </div>
+        </details>
+
+        <details class="set" id="set-app">
+          <summary><span class="set-ico" aria-hidden="true"><i class="ico" data-ico="device-mobile"></i></span><span class="set-name">App</span><span class="set-note" id="set-app-note"></span></summary>
+          <div class="set-body">
+            <p class="muted settings-version" id="settings-version"></p>
+            <div class="settings-actions">
+              <button id="btn-install-app" class="ghost" title="Install to your home screen" hidden><i class="ico" data-ico="download"></i> Install app</button>
+              <button id="btn-refresh-app" class="ghost" title="Clear cached app files and reload the latest version"><i class="ico" data-ico="refresh"></i> Refresh app files</button>
+            </div>
+          </div>
+        </details>
+
+        <details class="set danger-zone" id="set-clear">
+          <summary><span class="set-ico" aria-hidden="true"><i class="ico" data-ico="eraser"></i></span><span class="set-name">Clear this device</span></summary>
+          <div class="set-body">
+            <p class="muted">Wipes this device's copy only. Export a backup first if you're unsure.</p>
+            <div class="settings-actions"><button id="btn-clear-data" class="ghost danger"><i class="ico" data-ico="eraser"></i> Clear data on this device</button></div>
+          </div>
+        </details>
+      </div>
+      <p class="muted pf-terms"><a href="./terms.html">Terms &amp; community rules</a></p>
+    </section>
+
     <!-- FULL BOOK PAGE (opened by tapping a book card) -->
     <section class="view" id="view-book" hidden>
       <div class="book-page-bar">
-        <button id="btn-book-back" class="mini">← Back</button>
+        <button id="btn-book-back" class="bp-round" aria-label="Back" title="Back"><i class="ico" data-ico="chevron-left"></i></button>
+        <button id="btn-book-more" class="bp-round" aria-label="More for this book" title="More" aria-haspopup="dialog"><i class="ico" data-ico="dots"></i></button>
       </div>
       <div id="detail-body"></div>
     </section>
@@ -295,7 +367,7 @@
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="book-modal-title">
       <div class="modal-head">
         <h3 id="book-modal-title">Add a book</h3>
-        <button class="icon-btn" data-close-modal aria-label="Close">✕</button>
+        <button class="icon-btn" data-close-modal aria-label="Close"><i class="ico" data-ico="x"></i></button>
       </div>
       <form id="book-form" class="modal-body">
         <input type="hidden" id="f-id" />
@@ -304,8 +376,8 @@
           <div class="cover-preview" id="f-cover-preview"><span class="cover-ph">No cover</span></div>
           <div class="cover-actions">
             <div class="fetch-row">
-              <button type="button" class="ghost" id="btn-fetch">🔍 Auto-fetch details &amp; cover</button>
-              <button type="button" class="ghost" id="btn-scan">📷 Scan barcode</button>
+              <button type="button" class="ghost" id="btn-fetch"><i class="ico" data-ico="search"></i> Auto-fetch details &amp; cover</button>
+              <button type="button" class="ghost" id="btn-scan"><i class="ico" data-ico="camera"></i> Scan barcode</button>
             </div>
             <div class="cover-candidates" id="cover-candidates"></div>
             <label for="f-cover">Cover image URL <span class="muted">(auto-filled — edit if wrong)</span></label>
@@ -339,9 +411,9 @@
           <div>
             <label for="f-format">Format</label>
             <select id="f-format" class="select">
-              <option value="physical">📖 Physical</option>
-              <option value="ebook">📱 E-book</option>
-              <option value="audio">🎧 Audiobook</option>
+              <option value="physical">Physical</option>
+              <option value="ebook">E-book</option>
+              <option value="audio">Audiobook</option>
             </select>
           </div>
           <div>
@@ -350,7 +422,7 @@
           </div>
         </div>
 
-        <label class="own-check"><input type="checkbox" id="f-owned" /> 🏠 I own a copy — it's on my shelf at home</label>
+        <label class="own-check"><input type="checkbox" id="f-owned" /> <i class="ico" data-ico="home"></i> I own a copy — it's on my shelf at home</label>
 
         <label for="f-location">Where is it? <span class="muted">(optional — bedroom, office, bag, lent out…)</span></label>
         <input type="text" id="f-location" class="input" placeholder="e.g. Living room shelf" list="locations-datalist" maxlength="60" />
@@ -369,7 +441,7 @@
 
         <div class="field-head">
           <label for="f-tags">Genres / tags <span class="muted">(comma-separated)</span></label>
-          <button type="button" class="mini" id="btn-fetch-genres">✨ Fetch genres</button>
+          <button type="button" class="mini" id="btn-fetch-genres"><i class="ico" data-ico="sparkles"></i> Fetch genres</button>
         </div>
         <input type="text" id="f-tags" class="input" placeholder="Fantasy, Adventure" list="tags-datalist" />
         <datalist id="tags-datalist"></datalist>
@@ -411,6 +483,7 @@
           <label class="radio"><input type="radio" name="f-status" value="want" /> Want to read</label>
           <label class="radio"><input type="radio" name="f-status" value="reading" checked /> Currently reading</label>
           <label class="radio"><input type="radio" name="f-status" value="finished" /> Already finished</label>
+          <label class="radio" id="f-status-dnf" hidden><input type="radio" name="f-status" value="dnf" /> Did not finish</label>
         </fieldset>
 
         <div class="grid-2" id="reading-fields">
@@ -446,7 +519,7 @@
     <div class="modal small" role="dialog" aria-modal="true" aria-labelledby="scan-title">
       <div class="modal-head">
         <h3 id="scan-title">Scan a barcode</h3>
-        <button class="icon-btn" data-close-modal aria-label="Close">✕</button>
+        <button class="icon-btn" data-close-modal aria-label="Close"><i class="ico" data-ico="x"></i></button>
       </div>
       <div class="modal-body">
         <p class="muted" id="scan-hint">Point your camera at the book's barcode (the ISBN on the back).</p>
@@ -465,14 +538,14 @@
     <div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="shelfie-modal-title">
       <div class="modal-head">
         <h3 id="shelfie-modal-title">Scan a shelf</h3>
-        <button class="icon-btn" data-close-modal aria-label="Close">✕</button>
+        <button class="icon-btn" data-close-modal aria-label="Close"><i class="ico" data-ico="x"></i></button>
       </div>
       <div class="modal-body">
         <div id="shelfie-stage-pick">
           <p class="muted">Take a straight-on photo of one shelf, filling the frame. Every spine it finds comes back as a row you can correct or throw away — nothing is added to your library until you say so.</p>
           <div class="spine-choices">
-            <button type="button" class="ghost" id="shelfie-use-file">🖼 Choose a shelf photo</button>
-            <button type="button" class="ghost" id="shelfie-use-camera">📷 Take one now</button>
+            <button type="button" class="ghost" id="shelfie-use-file"><i class="ico" data-ico="photo"></i> Choose a shelf photo</button>
+            <button type="button" class="ghost" id="shelfie-use-camera"><i class="ico" data-ico="camera"></i> Take one now</button>
             <input type="file" id="shelfie-file" accept="image/*" hidden />
             <input type="file" id="shelfie-camera" accept="image/*" capture="environment" hidden />
           </div>
@@ -496,7 +569,7 @@
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="spine-modal-title">
       <div class="modal-head">
         <h3 id="spine-modal-title">Spine photo</h3>
-        <button class="icon-btn" data-close-modal aria-label="Close">✕</button>
+        <button class="icon-btn" data-close-modal aria-label="Close"><i class="ico" data-ico="x"></i></button>
       </div>
       <div class="modal-body">
         <p class="spine-book-name" id="spine-book-name"></p>
@@ -506,13 +579,13 @@
              the same crop step, so neither is the second-class path. -->
         <div id="spine-stage-pick">
           <div class="spine-choices">
-            <button type="button" class="ghost" id="spine-use-camera">📷 Use the camera</button>
-            <button type="button" class="ghost" id="spine-use-file">🖼 Choose a photo</button>
+            <button type="button" class="ghost" id="spine-use-camera"><i class="ico" data-ico="camera"></i> Use the camera</button>
+            <button type="button" class="ghost" id="spine-use-file"><i class="ico" data-ico="photo"></i> Choose a photo</button>
             <input type="file" id="spine-file" accept="image/*" hidden />
           </div>
           <div class="spine-saved" id="spine-saved" hidden>
             <img id="spine-saved-img" alt="" />
-            <button type="button" class="mini danger" id="spine-remove">🗑 Remove this photo</button>
+            <button type="button" class="mini danger" id="spine-remove"><i class="ico" data-ico="trash"></i> Remove this photo</button>
           </div>
           <p class="muted spine-warn">Spine photos are kept in this browser only — they're far too big to sync, so they won't follow you to another device.</p>
         </div>
@@ -546,7 +619,7 @@
     <div class="modal small" role="dialog" aria-modal="true" aria-labelledby="log-modal-title">
       <div class="modal-head">
         <h3 id="log-modal-title">Log a reading session</h3>
-        <button class="icon-btn" data-close-modal aria-label="Close">✕</button>
+        <button class="icon-btn" data-close-modal aria-label="Close"><i class="ico" data-ico="x"></i></button>
       </div>
       <form id="log-form" class="modal-body">
         <input type="hidden" id="log-book-id" />
@@ -554,7 +627,7 @@
         <input type="hidden" id="log-baseline" />
         <p class="log-book-name" id="log-book-name"></p>
         <div class="timer" id="log-timer">
-          <button type="button" class="ghost" id="timer-btn">⏱ Start timer</button>
+          <button type="button" class="ghost" id="timer-btn"><i class="ico" data-ico="stopwatch"></i> Start timer</button>
           <span class="timer-read" id="timer-read" hidden>00:00</span>
         </div>
         <div class="grid-2">
@@ -597,26 +670,40 @@
     </div>
   </div>
 
+  <!-- ⋯ MENU: everything else a book can do (rendered by JS). A sheet from the
+       bottom on phones, a small dialog elsewhere. -->
+  <div class="modal-backdrop sheet" id="actions-modal" hidden>
+    <div class="modal small" role="dialog" aria-modal="true" aria-labelledby="actions-title">
+      <div class="modal-head">
+        <h3 id="actions-title"></h3>
+        <button class="icon-btn" data-close-modal aria-label="Close"><i class="ico" data-ico="x"></i></button>
+      </div>
+      <div class="sheet-list" id="actions-list"></div>
+    </div>
+  </div>
+
   <!-- FINISH BOOK DIALOG -->
   <div class="modal-backdrop" id="finish-modal" hidden>
     <div class="modal small" role="dialog" aria-modal="true" aria-labelledby="finish-modal-title">
       <div class="modal-head">
         <h3 id="finish-modal-title">Finish this book</h3>
-        <button class="icon-btn" data-close-modal aria-label="Close">✕</button>
+        <button class="icon-btn" data-close-modal aria-label="Close"><i class="ico" data-ico="x"></i></button>
       </div>
       <form id="finish-form" class="modal-body">
         <input type="hidden" id="finish-book-id" />
         <input type="hidden" id="finish-mode" value="finish" />
         <p class="log-book-name" id="finish-book-name"></p>
-        <label for="finish-date">Finished on</label>
-        <input type="date" id="finish-date" class="input" />
+        <div id="finish-when">
+          <label for="finish-date">Finished on</label>
+          <input type="date" id="finish-date" class="input" />
+        </div>
         <label>How would you rate it?</label>
         <div class="star-input big" id="finish-stars" data-rating="0">
           <span data-star="1">★</span><span data-star="2">★</span><span data-star="3">★</span><span data-star="4">★</span><span data-star="5">★</span>
         </div>
         <div class="modal-foot">
           <button type="button" class="ghost" data-close-modal>Cancel</button>
-          <button type="submit" class="primary">Mark as finished</button>
+          <button type="submit" class="primary" id="finish-submit">Mark as finished</button>
         </div>
       </form>
     </div>
@@ -627,7 +714,7 @@
   <section class="auth-gate" id="auth-gate" aria-labelledby="auth-title" hidden>
     <div class="gate-card">
       <div class="gate-brand">
-        <span class="gate-mark" aria-hidden="true">📚</span>
+        <span class="gate-mark" aria-hidden="true"><i class="ico" data-ico="books"></i></span>
         <p class="gate-name">Enkela's Bookshelf</p>
         <p class="tagline">Track every page, celebrate every milestone.</p>
       </div>
@@ -648,7 +735,7 @@
         <label for="auth-password">Password</label>
         <div class="pw-field">
           <input type="password" id="auth-password" class="input" autocomplete="current-password" maxlength="200" required />
-          <button type="button" class="pw-reveal" data-reveal="auth-password" aria-label="Show password" title="Show password">👁️</button>
+          <button type="button" class="pw-reveal" data-reveal="auth-password" aria-label="Show password" title="Show password"><i class="ico" data-ico="eye"></i></button>
         </div>
         <div id="auth-strength" class="pw-strength" hidden>
           <div class="pw-bar"><span id="auth-strength-fill"></span></div>
@@ -691,7 +778,7 @@
     <div class="modal small" role="dialog" aria-modal="true" aria-labelledby="reset-title">
       <div class="modal-head">
         <h3 id="reset-title">Reset your password</h3>
-        <button class="icon-btn" data-close-modal aria-label="Close">✕</button>
+        <button class="icon-btn" data-close-modal aria-label="Close"><i class="ico" data-ico="x"></i></button>
       </div>
       <div class="modal-body">
         <form id="reset-ask-form">
@@ -710,7 +797,7 @@
           <label for="reset-password">New password</label>
           <div class="pw-field">
             <input type="password" id="reset-password" class="input" autocomplete="new-password" maxlength="200" required />
-            <button type="button" class="pw-reveal" data-reveal="reset-password" aria-label="Show password" title="Show password">👁️</button>
+            <button type="button" class="pw-reveal" data-reveal="reset-password" aria-label="Show password" title="Show password"><i class="ico" data-ico="eye"></i></button>
           </div>
           <div class="pw-strength" id="reset-strength">
             <div class="pw-bar"><span id="reset-strength-fill"></span></div>
@@ -732,8 +819,8 @@
   <div class="modal-backdrop" id="password-modal" hidden>
     <div class="modal small" role="dialog" aria-modal="true" aria-labelledby="password-title">
       <div class="modal-head">
-        <h3 id="password-title">🔑 Change your password</h3>
-        <button class="icon-btn" data-close-modal aria-label="Close">✕</button>
+        <h3 id="password-title">Change your password</h3>
+        <button class="icon-btn" data-close-modal aria-label="Close"><i class="ico" data-ico="x"></i></button>
       </div>
       <div class="modal-body">
         <form id="password-form">
@@ -743,7 +830,7 @@
           <label for="pw-new">New password</label>
           <div class="pw-field">
             <input type="password" id="pw-new" class="input" autocomplete="new-password" maxlength="200" required />
-            <button type="button" class="pw-reveal" data-reveal="pw-new" aria-label="Show password" title="Show password">👁️</button>
+            <button type="button" class="pw-reveal" data-reveal="pw-new" aria-label="Show password" title="Show password"><i class="ico" data-ico="eye"></i></button>
           </div>
           <div class="pw-strength" id="pw-strength">
             <div class="pw-bar"><span id="pw-strength-fill"></span></div>
@@ -761,76 +848,51 @@
     </div>
   </div>
 
-  <!-- SETTINGS / DATA SAFETY -->
-  <div class="modal-backdrop" id="settings-modal" hidden>
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+  <!-- EDIT PROFILE -->
+  <div class="modal-backdrop" id="profile-modal" hidden>
+    <div class="modal small" role="dialog" aria-modal="true" aria-labelledby="profile-modal-title">
       <div class="modal-head">
-        <h3 id="settings-title">⚙️ Settings</h3>
-        <button class="icon-btn" data-close-modal aria-label="Close">✕</button>
+        <h3 id="profile-modal-title">Your profile</h3>
+        <button class="icon-btn" data-close-modal aria-label="Close"><i class="ico" data-ico="x"></i></button>
       </div>
-      <div class="modal-body settings-body">
-
-        <section class="settings-section">
-          <h4>Account &amp; sync</h4>
-          <p class="settings-account" id="settings-account"></p>
-          <div class="settings-sync">
-            <span class="settings-sync-badge" id="settings-sync-badge"></span>
-            <span class="muted" id="settings-last-sync"></span>
-          </div>
-          <div class="settings-actions" id="settings-account-actions"></div>
+      <form id="profile-form" class="modal-body">
+        <div class="pf-photo-row">
+          <span id="pf-photo"></span>
           <div class="settings-actions">
-            <button id="btn-conflicts" class="ghost" title="What happened when two devices disagreed">🗂 Sync conflict history</button>
+            <button type="button" class="ghost" id="pf-photo-pick"><i class="ico" data-ico="camera"></i> Choose a picture</button>
+            <button type="button" class="ghost" id="pf-photo-remove" hidden>Remove</button>
           </div>
-        </section>
+          <input type="file" id="pf-photo-input" accept="image/*" hidden />
+        </div>
+        <label for="pf-name">Name <span class="muted">(what other readers see)</span></label>
+        <input type="text" id="pf-name" class="input" maxlength="40" required autocomplete="off" />
+        <label for="pf-bio">About you <span class="muted">(optional)</span></label>
+        <textarea id="pf-bio" class="input" rows="3" maxlength="200" placeholder="Fantasy at night, history on Sundays…"></textarea>
+        <fieldset class="status-fieldset">
+          <legend>Show on my profile</legend>
+          <label class="own-check"><input type="checkbox" id="pf-show-reading" /> What I'm reading now</label>
+          <label class="own-check"><input type="checkbox" id="pf-show-stats" /> How many books I've read</label>
+        </fieldset>
+        <div class="modal-foot">
+          <button type="button" class="ghost" data-close-modal>Cancel</button>
+          <button type="submit" class="primary" id="pf-save">Save profile</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
-        <section class="settings-section">
-          <h4>Your data</h4>
-          <div class="backup-health" id="backup-health"></div>
-          <p class="muted">Your bookshelf lives on this device. Keep a backup — export a file every so often, especially before big changes.</p>
-          <div class="settings-actions">
-            <button id="btn-export" class="ghost" title="Download your whole library as a JSON file">⬇ Export backup</button>
-            <button id="btn-export-full" class="ghost" title="One file with everything: books, settings, and the ePubs in your eReader">📦 Export everything</button>
-            <button id="btn-import" class="ghost" title="Restore your library from a JSON backup (either kind)">⬆ Import backup</button>
-            <button id="btn-goodreads" class="ghost" title="Import your Goodreads library (CSV export)">📥 Import Goodreads CSV</button>
-            <button id="btn-connect-file" class="ghost" title="Read &amp; write a bookshelf.json file on your computer">🔗 Connect a file</button>
-          </div>
-          <input type="file" id="import-input" accept="application/json,.json" hidden />
-          <input type="file" id="goodreads-input" hidden />
-        </section>
-
-        <section class="settings-section danger-zone">
-          <h4>Danger zone</h4>
-          <p class="muted">Wipes this device's copy only. Export a backup first if you're unsure.</p>
-          <div class="settings-actions">
-            <button id="btn-clear-data" class="ghost danger">🧹 Clear data on this device</button>
-          </div>
-        </section>
-
-        <section class="settings-section">
-          <h4>Reading clubs</h4>
-          <p class="muted">Tiny, private, spoiler-safe book clubs — comments unlock for each friend only as they reach that point in the book.</p>
-          <div class="settings-actions">
-            <button id="btn-clubs" class="ghost">👥 Reading clubs</button>
-          </div>
-        </section>
-
-        <section class="settings-section">
-          <h4>Library health</h4>
-          <p class="muted">Find books missing covers, authors, genres or dates — and fix them in a couple of taps.</p>
-          <div class="settings-actions">
-            <button id="btn-shelf-doctor" class="ghost">🩺 Open Shelf Doctor</button>
-          </div>
-        </section>
-
-        <section class="settings-section">
-          <h4>App</h4>
-          <p class="muted settings-version" id="settings-version"></p>
-          <div class="settings-actions">
-            <button id="btn-install-app" class="ghost" title="Install to your home screen" hidden>📲 Install app</button>
-            <button id="btn-refresh-app" class="ghost" title="Clear cached app files and reload the latest version">🔄 Refresh app files</button>
-          </div>
-        </section>
-
+  <!-- PICK FAVOURITES -->
+  <div class="modal-backdrop" id="fav-modal" hidden>
+    <div class="modal small" role="dialog" aria-modal="true" aria-labelledby="fav-title">
+      <div class="modal-head">
+        <h3 id="fav-title">Favourite books</h3>
+        <button class="icon-btn" data-close-modal aria-label="Close"><i class="ico" data-ico="x"></i></button>
+      </div>
+      <div class="fav-search-row"><input type="search" id="fav-search" class="input" placeholder="Search your finished books" /></div>
+      <div class="fav-list" id="fav-list"></div>
+      <div class="modal-foot">
+        <span class="muted" id="fav-count"></span>
+        <button type="button" class="primary" id="fav-save">Done</button>
       </div>
     </div>
   </div>
@@ -839,8 +901,8 @@
   <div class="modal-backdrop" id="conflicts-modal" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="conflicts-title">
       <div class="modal-head">
-        <h3 id="conflicts-title">🗂 Sync conflict history</h3>
-        <button class="icon-btn" data-close-modal aria-label="Close">✕</button>
+        <h3 id="conflicts-title">Sync conflict history</h3>
+        <button class="icon-btn" data-close-modal aria-label="Close"><i class="ico" data-ico="x"></i></button>
       </div>
       <div class="modal-body" id="conflicts-body"></div>
     </div>
@@ -850,13 +912,13 @@
   <div class="modal-backdrop" id="doctor-modal" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="doctor-title">
       <div class="modal-head">
-        <h3 id="doctor-title">🩺 Shelf Doctor</h3>
-        <button class="icon-btn" data-close-modal aria-label="Close">✕</button>
+        <h3 id="doctor-title">Shelf Doctor</h3>
+        <button class="icon-btn" data-close-modal aria-label="Close"><i class="ico" data-ico="x"></i></button>
       </div>
       <div class="modal-body">
         <div class="doctor-tools">
-          <button class="ghost" id="btn-doctor-covers">🔍 Find all missing covers</button>
-          <button class="ghost" id="btn-doctor-genres">🏷️ Fetch all missing genres</button>
+          <button class="ghost" id="btn-doctor-covers"><i class="ico" data-ico="search"></i> Find all missing covers</button>
+          <button class="ghost" id="btn-doctor-genres"><i class="ico" data-ico="tag"></i> Fetch all missing genres</button>
         </div>
         <div id="doctor-body"></div>
       </div>
@@ -867,8 +929,8 @@
   <div class="modal-backdrop" id="clubs-modal" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="clubs-title">
       <div class="modal-head">
-        <h3 id="clubs-title">👥 Reading clubs</h3>
-        <button class="icon-btn" data-close-modal aria-label="Close">✕</button>
+        <h3 id="clubs-title">Reading clubs</h3>
+        <button class="icon-btn" data-close-modal aria-label="Close"><i class="ico" data-ico="x"></i></button>
       </div>
       <div class="modal-body" id="clubs-body"></div>
     </div>
@@ -878,8 +940,8 @@
   <div class="modal-backdrop" id="recommend-modal" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="recommend-title">
       <div class="modal-head">
-        <h3 id="recommend-title">🌟 Recommend a book</h3>
-        <button class="icon-btn" data-close-modal aria-label="Close">✕</button>
+        <h3 id="recommend-title">Recommend a book</h3>
+        <button class="icon-btn" data-close-modal aria-label="Close"><i class="ico" data-ico="x"></i></button>
       </div>
       <form id="recommend-form" class="modal-body">
         <p class="muted">Share a book you loved with everyone. It'll appear under its category for readers to vote on.</p>
@@ -910,16 +972,16 @@
   <div class="modal-backdrop" id="onboard-modal" hidden>
     <div class="modal small" role="dialog" aria-modal="true" aria-labelledby="onboard-title">
       <div class="modal-head">
-        <h3 id="onboard-title">👋 Welcome to your Bookshelf</h3>
-        <button class="icon-btn" data-close-modal aria-label="Close">✕</button>
+        <h3 id="onboard-title">Welcome to your Bookshelf</h3>
+        <button class="icon-btn" data-close-modal aria-label="Close"><i class="ico" data-ico="x"></i></button>
       </div>
       <div class="modal-body">
         <p class="muted">Let's get your books in. Pick whatever's easiest — you can do the rest anytime.</p>
         <div class="onboard-steps">
-          <button class="onboard-step" data-onboard="goodreads"><span class="ob-emoji">📥</span><span class="ob-text"><strong>Import from Goodreads</strong><small>Bring your whole library in from a CSV export</small></span></button>
-          <button class="onboard-step" data-onboard="add"><span class="ob-emoji">＋</span><span class="ob-text"><strong>Add your first book</strong><small>Search by title, or scan a barcode</small></span></button>
-          <button class="onboard-step" data-onboard="goal"><span class="ob-emoji">🎯</span><span class="ob-text"><strong>Set a reading goal</strong><small>How many books this year?</small></span></button>
-          <button class="onboard-step" id="onboard-install" data-onboard="install" hidden><span class="ob-emoji">📲</span><span class="ob-text"><strong>Install as an app</strong><small>Add it to your home screen for offline reading</small></span></button>
+          <button class="onboard-step" data-onboard="goodreads"><span class="ob-emoji"><i class="ico" data-ico="file-import"></i></span><span class="ob-text"><strong>Import from Goodreads</strong><small>Bring your whole library in from a CSV export</small></span></button>
+          <button class="onboard-step" data-onboard="add"><span class="ob-emoji"><i class="ico" data-ico="plus"></i></span><span class="ob-text"><strong>Add your first book</strong><small>Search by title, or scan a barcode</small></span></button>
+          <button class="onboard-step" data-onboard="goal"><span class="ob-emoji"><i class="ico" data-ico="target"></i></span><span class="ob-text"><strong>Set a reading goal</strong><small>How many books this year?</small></span></button>
+          <button class="onboard-step" id="onboard-install" data-onboard="install" hidden><span class="ob-emoji"><i class="ico" data-ico="download"></i></span><span class="ob-text"><strong>Install as an app</strong><small>Add it to your home screen for offline reading</small></span></button>
         </div>
         <div class="modal-foot"><button type="button" class="ghost" data-onboard="skip">Skip for now</button></div>
       </div>
@@ -931,8 +993,8 @@
   <div class="modal-backdrop" id="lend-modal" hidden>
     <div class="modal small" role="dialog" aria-modal="true" aria-labelledby="lend-title">
       <div class="modal-head">
-        <h3 id="lend-title">📤 Lend this book out</h3>
-        <button class="icon-btn" data-close-modal aria-label="Close">✕</button>
+        <h3 id="lend-title">Lend this book out</h3>
+        <button class="icon-btn" data-close-modal aria-label="Close"><i class="ico" data-ico="x"></i></button>
       </div>
       <form id="lend-form" class="modal-body">
         <input type="hidden" id="lend-book-id" />
@@ -947,7 +1009,7 @@
         </div>
         <div class="modal-foot">
           <button type="button" class="ghost" data-close-modal>Cancel</button>
-          <button type="submit" class="primary">📤 Lend it</button>
+          <button type="submit" class="primary"><i class="ico" data-ico="book-upload"></i> Lend it</button>
         </div>
       </form>
     </div>
@@ -956,8 +1018,8 @@
   <div class="modal-backdrop" id="bookmark-modal" hidden>
     <div class="modal small" role="dialog" aria-modal="true" aria-labelledby="bm-title">
       <div class="modal-head">
-        <h3 id="bm-title">🔖 Where did you leave off?</h3>
-        <button class="icon-btn" data-close-modal aria-label="Close">✕</button>
+        <h3 id="bm-title">Where did you leave off?</h3>
+        <button class="icon-btn" data-close-modal aria-label="Close"><i class="ico" data-ico="x"></i></button>
       </div>
       <form id="bookmark-form" class="modal-body">
         <input type="hidden" id="bm-book-id" />
@@ -984,7 +1046,7 @@
     <div class="modal small" role="dialog" aria-modal="true" aria-labelledby="dnf-title">
       <div class="modal-head">
         <h3 id="dnf-title">Setting this one aside?</h3>
-        <button class="icon-btn" data-close-modal aria-label="Close">✕</button>
+        <button class="icon-btn" data-close-modal aria-label="Close"><i class="ico" data-ico="x"></i></button>
       </div>
       <form id="dnf-form" class="modal-body">
         <input type="hidden" id="dnf-book-id" />
@@ -1004,7 +1066,7 @@
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="month-title">
       <div class="modal-head">
         <h3 id="month-title">Monthly recap</h3>
-        <button class="icon-btn" data-close-modal aria-label="Close">✕</button>
+        <button class="icon-btn" data-close-modal aria-label="Close"><i class="ico" data-ico="x"></i></button>
       </div>
       <div class="modal-body" id="month-body"></div>
     </div>
@@ -1014,13 +1076,13 @@
   <div class="modal-backdrop" id="ereader-modal" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="ereader-title">
       <div class="modal-head">
-        <h3 id="ereader-title">📖 Your eReader</h3>
-        <button class="icon-btn" data-close-modal aria-label="Close">✕</button>
+        <h3 id="ereader-title">Your eReader</h3>
+        <button class="icon-btn" data-close-modal aria-label="Close"><i class="ico" data-ico="x"></i></button>
       </div>
       <div class="modal-body">
         <p class="muted">Upload an ePub and read it right here — with a real page turn, your reading time tracked, and sessions saved to your bookshelf. Books are stored on this device.</p>
         <div class="ereader-upload">
-          <button class="primary" id="ereader-upload-btn">⬆ Upload an .epub</button>
+          <button class="primary" id="ereader-upload-btn"><i class="ico" data-ico="upload"></i> Upload an .epub</button>
           <input type="file" id="ereader-file" accept=".epub,application/epub+zip" hidden />
         </div>
         <div class="ereader-list" id="ereader-list"></div>
@@ -1031,7 +1093,7 @@
   <!-- FULL-SCREEN EPUB READER -->
   <div id="reader-overlay" hidden>
     <div class="reader-topbar">
-      <button class="icon-btn" id="reader-close" title="Close (your place is saved)">✕</button>
+      <button class="icon-btn" id="reader-close" title="Close (your place is saved)"><i class="ico" data-ico="x"></i></button>
       <div class="reader-titles">
         <span class="reader-book-title" id="reader-book-title"></span>
         <span class="reader-chapter-title" id="reader-chapter-title"></span>
@@ -1039,10 +1101,10 @@
       <div class="reader-tools">
         <button class="icon-btn" id="reader-font-minus" title="Smaller text">A−</button>
         <button class="icon-btn" id="reader-font-plus" title="Larger text">A+</button>
-        <button class="icon-btn" id="reader-theme-btn" title="Paper / sepia / night">🎨</button>
-        <button class="icon-btn" id="reader-bookmark-btn" title="Bookmark this page">🔖</button>
-        <button class="icon-btn" id="reader-search-btn" title="Search in this book">🔍</button>
-        <button class="icon-btn" id="reader-toc-btn" title="Contents, bookmarks &amp; highlights">📑</button>
+        <button class="icon-btn" id="reader-theme-btn" title="Paper / sepia / night"><i class="ico" data-ico="palette"></i></button>
+        <button class="icon-btn" id="reader-bookmark-btn" title="Bookmark this page"><i class="ico" data-ico="bookmark"></i></button>
+        <button class="icon-btn" id="reader-search-btn" title="Search in this book"><i class="ico" data-ico="search"></i></button>
+        <button class="icon-btn" id="reader-toc-btn" title="Contents, bookmarks &amp; highlights"><i class="ico" data-ico="list"></i></button>
       </div>
     </div>
     <div class="reader-book" id="reader-book">
@@ -1058,7 +1120,7 @@
     <div class="reader-bottombar">
       <span class="reader-pos" id="reader-pos"></span>
       <button class="ghost reader-eta" id="reader-eta" title="Tap to switch between time left in the chapter and in the whole book"></button>
-      <span class="reader-timer" id="reader-timer" title="Active reading time this session">⏱ 0:00</span>
+      <span class="reader-timer" id="reader-timer" title="Active reading time this session"><i class="ico" data-ico="stopwatch"></i> 0:00</span>
     </div>
     <div class="reader-diag" id="reader-diag" hidden></div>
     <!-- Contents / bookmarks / highlights / search drawer -->
@@ -1070,14 +1132,14 @@
           <button class="rd-tab" data-rdtab="hls">Highlights</button>
           <button class="rd-tab" data-rdtab="search">Search</button>
         </div>
-        <button class="icon-btn" id="reader-drawer-close" aria-label="Close panel">✕</button>
+        <button class="icon-btn" id="reader-drawer-close" aria-label="Close panel"><i class="ico" data-ico="x"></i></button>
       </div>
       <div class="rd-drawer-body" id="reader-drawer-body"></div>
     </aside>
     <!-- Floating actions for selected text -->
     <div class="reader-selbar" id="reader-selbar" hidden>
-      <button id="sel-highlight">🖍 Highlight</button>
-      <button id="sel-quote">✍ Save quote</button>
+      <button id="sel-highlight"><i class="ico" data-ico="highlight"></i> Highlight</button>
+      <button id="sel-quote"><i class="ico" data-ico="pencil"></i> Save quote</button>
     </div>
   </div>
 
@@ -1085,10 +1147,21 @@
   <div class="modal-backdrop" id="reader-summary-modal" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="reader-summary-title">
       <div class="modal-head">
-        <h3 id="reader-summary-title">📖 Nice session!</h3>
-        <button class="icon-btn" data-close-modal aria-label="Close">✕</button>
+        <h3 id="reader-summary-title">Nice session!</h3>
+        <button class="icon-btn" data-close-modal aria-label="Close"><i class="ico" data-ico="x"></i></button>
       </div>
       <div class="modal-body" id="reader-summary-body"></div>
+    </div>
+  </div>
+
+  <!-- ANOTHER READER'S PROFILE. After the clubs dialog, which it can open over. -->
+  <div class="modal-backdrop" id="reader-modal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="reader-title">
+      <div class="modal-head">
+        <h3 id="reader-title"></h3>
+        <button class="icon-btn" data-close-modal aria-label="Close"><i class="ico" data-ico="x"></i></button>
+      </div>
+      <div class="modal-body" id="reader-body"></div>
     </div>
   </div>
 
@@ -1097,8 +1170,8 @@
   <div class="modal-backdrop" id="giftlist-modal" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="giftlist-title">
       <div class="modal-head">
-        <h3 id="giftlist-title">🎁 Books I'd love to be gifted</h3>
-        <button class="icon-btn" data-close-modal aria-label="Close">✕</button>
+        <h3 id="giftlist-title">Books I'd love to be gifted</h3>
+        <button class="icon-btn" data-close-modal aria-label="Close"><i class="ico" data-ico="x"></i></button>
       </div>
       <div class="modal-body">
         <p class="muted" id="giftlist-intro">Books on your Want-to-Read list that you don't own yet. Pick the ones to include, then share them as an image or a link.</p>
@@ -1106,8 +1179,8 @@
       </div>
       <div class="modal-foot">
         <button type="button" class="ghost" data-close-modal>Cancel</button>
-        <button type="button" class="ghost" id="btn-giftlist-image">🖼 Save as image</button>
-        <button type="button" class="primary" id="btn-giftlist-link">🔗 Share link</button>
+        <button type="button" class="ghost" id="btn-giftlist-image"><i class="ico" data-ico="photo"></i> Save as image</button>
+        <button type="button" class="primary" id="btn-giftlist-link"><i class="ico" data-ico="link"></i> Share link</button>
       </div>
     </div>
   </div>
@@ -1116,8 +1189,8 @@
   <div class="modal-backdrop" id="giftgot-modal" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="giftgot-title">
       <div class="modal-head">
-        <h3 id="giftgot-title">🎁 A wishlist for you</h3>
-        <button class="icon-btn" data-close-modal aria-label="Close">✕</button>
+        <h3 id="giftgot-title">A wishlist for you</h3>
+        <button class="icon-btn" data-close-modal aria-label="Close"><i class="ico" data-ico="x"></i></button>
       </div>
       <div class="modal-body" id="giftgot-body"></div>
     </div>
@@ -1127,11 +1200,20 @@
   <div class="wrapped" id="wrapped" role="dialog" aria-modal="true" aria-label="Your year in books" hidden></div>
 
   <div class="toast-stack" id="toast-stack"></div>
+  <div class="toast-stack over" id="toast-stack-over"></div>
 
   <!-- app.js is the single module entry. JSZip is NOT loaded here any more:
        97KB that only the ePub reader needs, so reader.ts injects it on the first
        book open (sw.js still precaches it, so that works offline). The reader,
        the shelf-photo importer and the spine tools load on demand too. -->
+  <!-- For one release only: delete once 2026.12.22.4 has been out for a while.
+       The first open after an update runs this page with the previous version's
+       app.js, until the new service worker reloads it. That script stops dead if
+       these controls, now part of the Profile page, are missing. -->
+  <div hidden>
+    <div id="account-wrap"><button id="btn-account"></button><div id="account-menu" hidden><span id="am-name"></span><button id="am-sync"></button><button id="am-settings"></button><button id="am-password"></button><button id="am-signout"></button></div></div>
+    <button id="btn-settings"></button><div id="settings-modal" hidden></div>
+  </div>
   <script type="module" src="app.js"></script>
 </body>
 </html>

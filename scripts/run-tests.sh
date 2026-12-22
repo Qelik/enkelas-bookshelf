@@ -32,10 +32,15 @@ SERVER_PID=$!
 trap 'kill $SERVER_PID 2>/dev/null' EXIT
 sleep 0.7
 
-DOM=$("$CHROME" --headless=new --disable-gpu --no-first-run --virtual-time-budget=5000 \
-  --dump-dom "http://127.0.0.1:$PORT/tests.html" 2>/dev/null)
-
-SUMMARY=$(printf '%s' "$DOM" | grep -o '[0-9]* passed, [0-9]* failed' | head -1)
+# Chrome sometimes runs out of virtual time while a picture is still decoding on
+# another thread, and hands back the page before the tests are done. That is no
+# result, so ask again. A run that did finish is never repeated, pass or fail.
+for attempt in 1 2 3; do
+  DOM=$("$CHROME" --headless=new --disable-gpu --no-first-run --virtual-time-budget=5000 \
+    --dump-dom "http://127.0.0.1:$PORT/tests.html" 2>/dev/null)
+  SUMMARY=$(printf '%s' "$DOM" | grep -o '[0-9]* passed, [0-9]* failed' | head -1)
+  [ -n "$SUMMARY" ] && break
+done
 if [ -z "$SUMMARY" ]; then
   echo "❌ tests.html produced no summary — the harness may have crashed. Check it in a real browser."
   exit 1

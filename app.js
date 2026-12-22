@@ -3,6 +3,7 @@
  * optionally synced to a real bookshelf.json file via the File System Access API.
  */
 import * as Spines from "./spines.js";
+import { fillIcons, ico, isIcon } from "./icons.js";
 /* reader.js is ~60KB and paints an overlay most sessions never open, so it is
  * imported on demand instead of at startup. Every caller below is already async
  * or fire-and-forget, so nothing had to change shape to wait for it.
@@ -15,10 +16,11 @@ import * as Spines from "./spines.js";
  * inheriting a rejected promise from minutes ago. window.EReader therefore
  * appears at first open, not at startup — console-only, nothing reads it. */
 let readerLoad = null;
+let Reader = null; // once loaded, for the Back button
 function loadReader() {
     if (!readerLoad) {
         readerLoad = import("./reader.js")
-            .then((m) => { m.initReader(); return m; })
+            .then((m) => { m.initReader(); Reader = m; return m; })
             .catch((e) => { readerLoad = null; throw e; });
     }
     return readerLoad;
@@ -67,7 +69,7 @@ const REPLACED_KEY = "enkelas-bookshelf-replaced";
 // this device. Offered back only to that account; never mixed into another.
 const ASIDE_KEY = "enkelas-bookshelf-aside";
 const SCHEMA_VERSION = 1;
-const APP_VERSION = "2026.12.16"; // bump alongside the sw.js CACHE version on each release
+const APP_VERSION = "2026.12.22.4"; // bump alongside the sw.js CACHE version on each release
 const DAY = 86400000;
 // URL of the Cloudflare sync worker. Empty = no accounts/sync (app stays fully local).
 // Set after deploy; a per-device override can be set via localStorage "enkelas-sync-api".
@@ -76,53 +78,53 @@ try {
     SYNC_API = localStorage.getItem("enkelas-sync-api") || SYNC_API;
 }
 catch (e) { /* ignore */ }
-const FORMAT_ICON = { physical: "📖", ebook: "📱", audio: "🎧" };
+const FORMAT_ICON = { physical: "book", ebook: "device-mobile", audio: "headphones" };
 const PAGE_MILESTONES = [
-    { n: 100, emoji: "🌱", title: "First Chapter", desc: "100 pages read" },
-    { n: 200, emoji: "📖", title: "Page Turner", desc: "200 pages read" },
-    { n: 500, emoji: "🔖", title: "Bookmark Worthy", desc: "500 pages read" },
-    { n: 1000, emoji: "📚", title: "Avid Reader", desc: "1,000 pages read" },
-    { n: 2500, emoji: "🦉", title: "Night Owl", desc: "2,500 pages read" },
-    { n: 5000, emoji: "🏛️", title: "Scholar", desc: "5,000 pages read" },
-    { n: 10000, emoji: "🐉", title: "Page Dragon", desc: "10,000 pages read" },
-    { n: 25000, emoji: "🌌", title: "Lost in Worlds", desc: "25,000 pages read" },
-    { n: 50000, emoji: "👑", title: "Reading Royalty", desc: "50,000 pages read" },
-    { n: 75000, emoji: "🗺️", title: "Cartographer", desc: "75,000 pages read" },
-    { n: 100000, emoji: "🪐", title: "Six Figures", desc: "100,000 pages read" },
+    { n: 100, icon: "seedling", title: "First Chapter", desc: "100 pages read" },
+    { n: 200, icon: "book", title: "Page Turner", desc: "200 pages read" },
+    { n: 500, icon: "bookmark", title: "Bookmark Worthy", desc: "500 pages read" },
+    { n: 1000, icon: "books", title: "Avid Reader", desc: "1,000 pages read" },
+    { n: 2500, icon: "moon-stars", title: "Night Owl", desc: "2,500 pages read" },
+    { n: 5000, icon: "building-bank", title: "Scholar", desc: "5,000 pages read" },
+    { n: 10000, icon: "meteor", title: "Page Dragon", desc: "10,000 pages read" },
+    { n: 25000, icon: "planet", title: "Lost in Worlds", desc: "25,000 pages read" },
+    { n: 50000, icon: "crown", title: "Reading Royalty", desc: "50,000 pages read" },
+    { n: 75000, icon: "map-2", title: "Cartographer", desc: "75,000 pages read" },
+    { n: 100000, icon: "comet", title: "Six Figures", desc: "100,000 pages read" },
 ];
 const BOOK_MILESTONES = [
-    { n: 1, emoji: "🎉", title: "First Book", desc: "Finished your 1st book" },
-    { n: 5, emoji: "⭐", title: "High Five", desc: "Finished 5 books" },
-    { n: 10, emoji: "🏅", title: "Bookworm", desc: "Finished 10 books" },
-    { n: 25, emoji: "🎖️", title: "Bibliophile", desc: "Finished 25 books" },
-    { n: 50, emoji: "🏆", title: "Shelf Master", desc: "Finished 50 books" },
-    { n: 100, emoji: "💎", title: "Centurion", desc: "Finished 100 books" },
-    { n: 150, emoji: "🪶", title: "Chronicler", desc: "Finished 150 books" },
-    { n: 200, emoji: "🗿", title: "Monument", desc: "Finished 200 books" },
-    { n: 300, emoji: "🏰", title: "Private Library", desc: "Finished 300 books" },
+    { n: 1, icon: "confetti", title: "First Book", desc: "Finished your 1st book" },
+    { n: 5, icon: "star", title: "High Five", desc: "Finished 5 books" },
+    { n: 10, icon: "medal", title: "Bookworm", desc: "Finished 10 books" },
+    { n: 25, icon: "medal-2", title: "Bibliophile", desc: "Finished 25 books" },
+    { n: 50, icon: "trophy", title: "Shelf Master", desc: "Finished 50 books" },
+    { n: 100, icon: "diamond", title: "Centurion", desc: "Finished 100 books" },
+    { n: 150, icon: "feather", title: "Chronicler", desc: "Finished 150 books" },
+    { n: 200, icon: "building-monument", title: "Monument", desc: "Finished 200 books" },
+    { n: 300, icon: "building-castle", title: "Private Library", desc: "Finished 300 books" },
 ];
 // Longest-run based, like the badges themselves. 3/7/30 are the original three;
 // the rest extend the same ladder so a long habit still has somewhere to go.
 const STREAK_MILESTONES = [
-    { n: 3, emoji: "🔥", title: "On a Roll" },
-    { n: 7, emoji: "📅", title: "Weekly Habit" },
-    { n: 14, emoji: "🌙", title: "Fortnight" },
-    { n: 30, emoji: "🚀", title: "Unstoppable" },
-    { n: 60, emoji: "🧗", title: "Two Months Deep" },
-    { n: 100, emoji: "🎆", title: "Hundred Days Running" },
-    { n: 365, emoji: "🗓️", title: "A Year Unbroken" },
+    { n: 3, icon: "flame", title: "On a Roll" },
+    { n: 7, icon: "calendar", title: "Weekly Habit" },
+    { n: 14, icon: "moon", title: "Fortnight" },
+    { n: 30, icon: "rocket", title: "Unstoppable" },
+    { n: 60, icon: "mountain", title: "Two Months Deep" },
+    { n: 100, icon: "sparkles", title: "Hundred Days Running" },
+    { n: 365, icon: "calendar-star", title: "A Year Unbroken" },
 ];
 // The shelves of badges, in display order. Must stay in step with Badge.Group in
 // the iOS core: a badge filed under a group one client doesn't know about would
 // simply vanish there.
 const BADGE_GROUPS = [
-    { id: "pages", emoji: "📄", label: "Pages read" },
-    { id: "books", emoji: "📚", label: "Books finished" },
-    { id: "streaks", emoji: "🔥", label: "Streaks" },
-    { id: "variety", emoji: "🌍", label: "Variety" },
-    { id: "curation", emoji: "📝", label: "Notes and quotes" },
-    { id: "habits", emoji: "⏰", label: "Habits" },
-    { id: "special", emoji: "✨", label: "Milestones" },
+    { id: "pages", icon: "file-text", label: "Pages read" },
+    { id: "books", icon: "books", label: "Books finished" },
+    { id: "streaks", icon: "flame", label: "Streaks" },
+    { id: "variety", icon: "world", label: "Variety" },
+    { id: "curation", icon: "notes", label: "Notes and quotes" },
+    { id: "habits", icon: "clock", label: "Habits" },
+    { id: "special", icon: "sparkles", label: "Milestones" },
 ];
 // Goodreads "Bookshelves" are folders (statuses, "why-did-i-read-this",
 // "serie:…"), not genres. Keep them out of tags — normalize() also applies
@@ -150,22 +152,25 @@ let knownBadges = new Set();
 let activeView = "reading";
 let storagePersisted = false;
 const NAV_GROUPS = [
-    { group: "reading", icon: "📖", label: "Reading", views: [
-            { view: "reading", icon: "📖", label: "Reading" },
+    { group: "reading", icon: "book", label: "Reading", views: [
+            { view: "reading", icon: "book", label: "Reading" },
         ] },
-    { group: "shelf", icon: "📚", label: "Shelf", views: [
-            { view: "want", icon: "📌", label: "Want to Read" },
-            { view: "library", icon: "🗂️", label: "Library" },
-            { view: "owned", icon: "🏠", label: "Owned" },
+    { group: "shelf", icon: "books", label: "Shelf", views: [
+            { view: "want", icon: "pin", label: "Want to Read" },
+            { view: "library", icon: "library", label: "Library" },
+            { view: "owned", icon: "home", label: "Owned" },
         ] },
-    { group: "progress", icon: "📊", label: "Progress", views: [
-            { view: "journey", icon: "🧭", label: "Journey" },
-            { view: "goals", icon: "🎯", label: "Goals" },
-            { view: "stats", icon: "📊", label: "Stats" },
-            { view: "achievements", icon: "🏅", label: "Achievements" },
+    { group: "progress", icon: "chart-bar", label: "Progress", views: [
+            { view: "journey", icon: "compass", label: "Journey" },
+            { view: "goals", icon: "target", label: "Goals" },
+            { view: "stats", icon: "chart-bar", label: "Stats" },
+            { view: "achievements", icon: "medal", label: "Achievements" },
         ] },
-    { group: "community", icon: "🌟", label: "Community", views: [
-            { view: "community", icon: "🌟", label: "Community" },
+    { group: "community", icon: "users-group", label: "Community", views: [
+            { view: "community", icon: "users-group", label: "Community" },
+        ] },
+    { group: "profile", icon: "user", label: "Profile", views: [
+            { view: "profile", icon: "user", label: "Profile" },
         ] },
 ];
 const groupForView = (view) => NAV_GROUPS.find((g) => g.views.some((v) => v.view === view));
@@ -193,7 +198,19 @@ function uid() {
         return crypto.randomUUID();
     return "id-" + Date.now().toString(36) + "-" + Math.floor(Math.random() * 1e9).toString(36);
 }
-function todayISODate() { return new Date().toISOString().slice(0, 10); }
+/** The calendar day of a moment, where the reader is (toISOString's is London's). */
+function localDay(d) { return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
+function todayISODate() { return localDay(new Date()); }
+/** A day picked in a form, as a moment: now for today, else noon, which is the same
+ * day in every time zone nearby. A day left as it was keeps its exact time.
+ * `fromMorning` is for a start that has to include that day's sessions. */
+function pickedDay(day, was, fromMorning = false) {
+    if (was && localDay(new Date(was)) === day)
+        return was;
+    if (fromMorning)
+        return new Date(day + "T00:00:00").toISOString();
+    return (day === todayISODate() ? new Date() : new Date(day + "T12:00:00")).toISOString();
+}
 function nowLocalInput() {
     const d = new Date();
     d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
@@ -334,11 +351,15 @@ function bookMatches(book, q) {
         || (book.tags || []).some((t) => t.toLowerCase().includes(q))
         || (book.collections || []).some((t) => t.toLowerCase().includes(q));
 }
-function fmtIcon(b) { return `<span class="fmt" title="${b.format || "physical"}">${FORMAT_ICON[b.format] || FORMAT_ICON.physical}</span> `; }
+// Paper is the usual case, so only the others are marked.
+function fmtIcon(b) { return b.format === "ebook" || b.format === "audio" ? `<span class="fmt" role="img" aria-label="${b.format === "audio" ? "Audiobook" : "E-book"}" title="${b.format === "audio" ? "Audiobook" : "E-book"}">${ico(FORMAT_ICON[b.format])}</span> ` : ""; }
+/** Icon and text into a button or a line that is set from code. */
+function setLabel(el, icon, text) { if (el)
+    el.innerHTML = ico(icon) + " " + esc(text); }
 function seriesLabel(b) { return b.seriesName ? ` · <span class="series">${esc(b.seriesName)}${b.seriesNumber ? " #" + b.seriesNumber : ""}</span>` : ""; }
 function chipsHTML(book, clickable) {
     const t = (book.tags || []).map((x) => `<span class="tag${clickable ? " clickable" : ""}"${clickable ? ` data-tag="${esc(x)}"` : ""}>${esc(x)}</span>`);
-    const c = (book.collections || []).map((x) => `<span class="tag coll${clickable ? " clickable" : ""}"${clickable ? ` data-collection="${esc(x)}"` : ""}>📁 ${esc(x)}</span>`);
+    const c = (book.collections || []).map((x) => `<span class="tag coll${clickable ? " clickable" : ""}"${clickable ? ` data-collection="${esc(x)}"` : ""}>${ico("folder")} ${esc(x)}</span>`);
     const all = t.concat(c);
     return all.length ? `<div class="tags">${all.join("")}</div>` : "";
 }
@@ -348,7 +369,7 @@ function chipsHTML(book, clickable) {
 function defaultState() {
     return {
         version: SCHEMA_VERSION,
-        updatedAt: new Date().toISOString(),
+        updatedAt: "", // never changed, so it can't pass for news and replace the account's copy
         settings: { goal: { year: new Date().getFullYear(), target: 12, pagesTarget: 0, dailyPages: 0 } },
         shelfOrder: [],
         books: [],
@@ -358,14 +379,15 @@ function defaultState() {
 function loadState() {
     try {
         const raw = localStorage.getItem(STORAGE_KEY);
-        if (!raw)
-            return defaultState();
-        return normalize(JSON.parse(raw));
+        if (raw)
+            return normalize(JSON.parse(raw));
     }
     catch (e) {
         console.warn("Could not load saved data, starting fresh.", e);
-        return defaultState();
     }
+    // No shelf here, so nothing that any version was agreed on with the account.
+    saveSyncBase(null);
+    return defaultState();
 }
 // Decorative objects on the bookcase. The iOS app draws these; this client
 // doesn't yet, but it MUST carry them through normalize() — which is a rebuild
@@ -464,6 +486,8 @@ function normalize(data) {
         b.finishedAt = null;
         b.logs = [];
     });
+    if (!base.updatedAt && base.books.length)
+        base.updatedAt = new Date().toISOString(); // saved before shelves were dated
     return base;
 }
 // ---------------------------------------------------------------------------
@@ -508,7 +532,7 @@ async function persist() {
         const quota = e && (e.name === "QuotaExceededError" || e.name === "NS_ERROR_DOM_QUOTA_REACHED" || e.code === 22);
         if (!storageFull) {
             storageFull = true;
-            toast("⚠️", quota ? "This device is out of storage" : "Couldn't save on this device", quota ? "Your latest changes aren't saved locally. Export a backup, then remove some ePubs or books."
+            toast("alert-triangle", quota ? "This device is out of storage" : "Couldn't save on this device", quota ? "Your latest changes aren't saved locally. Export a backup, then remove some ePubs or books."
                 : "Your latest changes aren't saved locally. Export a backup to be safe.");
         }
         renderStorageStatus();
@@ -521,16 +545,22 @@ async function persist() {
         }
         catch (e) {
             console.warn("File write failed:", e);
-            toast("⚠️", "Couldn't write file", "Falling back to in-browser storage.");
+            toast("alert-triangle", "Couldn't write file", "Falling back to in-browser storage.");
             fileHandle = null;
             renderStorageStatus();
         }
     }
 }
+// Later than the shelf it changes and than the version last agreed on, whatever
+// this clock says: one of those may carry the stamp of a device that runs fast, and
+// an edit dated before it would count as already sent.
+function nextStamp(now, ...seen) {
+    return new Date(Math.max(now, ...seen.map((s) => (new Date(s || 0).getTime() || 0) + 1))).toISOString();
+}
 // Every change is saved here and sent to the account straight away. Signed out
 // there is nothing to change: the login screen covers the app (renderGate). The
 // options bag is kept for callers that mark housekeeping (the cover backfill).
-function commit(_opts) { state.updatedAt = new Date().toISOString(); invalidateDerived(); render(); persist(); schedulePush(); }
+function commit(_opts) { state.updatedAt = nextStamp(Date.now(), state.updatedAt, loadSyncBase()); invalidateDerived(); render(); persist(); schedulePush(); scheduleCard(); }
 // ---------------------------------------------------------------------------
 // Theme
 // ---------------------------------------------------------------------------
@@ -543,10 +573,13 @@ catch (e) {
 function applyTheme(theme) {
     document.documentElement.setAttribute("data-theme", theme);
     const btn = $("#btn-theme");
-    if (btn) {
-        btn.textContent = theme === "dark" ? "☀️" : "🌙";
-        btn.title = theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
-    }
+    if (theme === "dark")
+        setLabel(btn, "sun", "Switch to light mode");
+    else
+        setLabel(btn, "moon", "Switch to dark mode");
+    const note = $("#set-look-note");
+    if (note)
+        note.textContent = theme === "dark" ? "Dark" : "Light";
 }
 function toggleTheme() {
     const next = loadTheme() === "dark" ? "light" : "dark";
@@ -690,8 +723,7 @@ let syncStatus = (typeof navigator !== "undefined" && navigator.onLine === false
 function setSyncStatus(s) {
     syncStatus = s;
     renderStorageStatus();
-    const sm = $("#settings-modal");
-    if (sm && !sm.hidden)
+    if (activeView === "profile")
         renderSettings();
 }
 function loadLastSync() { try {
@@ -700,10 +732,16 @@ function loadLastSync() { try {
 catch (e) {
     return null;
 } }
-function markSynced() { try {
-    localStorage.setItem(LASTSYNC_KEY, new Date().toISOString());
+function markSynced() {
+    // Only a shelf that has met the account's copy may be shown on the profile: a
+    // device still waiting for its books would publish an empty one.
+    shelfReady = true;
+    scheduleCard();
+    try {
+        localStorage.setItem(LASTSYNC_KEY, new Date().toISOString());
+    }
+    catch (e) { /* ignore */ }
 }
-catch (e) { /* ignore */ } }
 function loadLastExport() { try {
     return localStorage.getItem(LASTEXPORT_KEY) || null;
 }
@@ -715,8 +753,7 @@ function markExported() {
         localStorage.setItem(LASTEXPORT_KEY, new Date().toISOString());
     }
     catch (e) { /* ignore */ }
-    const sm = $("#settings-modal"); // $ asserts non-null; tests.html has no app shell
-    if (sm && !sm.hidden)
+    if (activeView === "profile")
         renderSettings();
 }
 // Every sync conflict (two devices disagreeing) is remembered, so "wait, where
@@ -820,8 +857,11 @@ function beginSession(data) {
     reconciling = !resumed;
     clearTimeout(pushTimer);
     saveAuth({ token: data.token, user: data.user });
-    if (!resumed)
+    if (!resumed) {
         saveSyncBase(null);
+        myProfile = loadProfileCache();
+        profileAnswered = false;
+    }
     saveSignedOut(null);
     renderAccount();
     return { resumed, prev };
@@ -900,7 +940,7 @@ function adoptServer(blob, updatedAt, reason = "sync") {
     if (state.books.length && (dirty || droppedBooks(state, incoming) >= 3) && !sameShelf(state, incoming)) {
         const kept = keepAside(reason, state, auth ? auth.user : null);
         if (kept && dirty)
-            toastAction("🛟", "Account copy loaded", "This device's " + state.books.length + " book" + (state.books.length === 1 ? " was" : "s were") + " saved first.", "Undo", () => restoreReplaced(false));
+            toastAction("lifebuoy", "Account copy loaded", "This device's " + state.books.length + " book" + (state.books.length === 1 ? " was" : "s were") + " saved first.", "Undo", () => restoreReplaced(false));
     }
     replaceLocal(incoming, updatedAt);
 }
@@ -922,6 +962,7 @@ function sameShelf(a, b) {
 // signInAction for the rule; the short version is that another account's books
 // never go into this one, and whatever gets replaced is kept on this device.
 async function afterSignIn(mode, prev) {
+    let shelfKnown = false; // the account answered, so an empty shelf really is one
     try {
         // The same account coming back after its session expired: the sync base
         // still says which version both sides last agreed on, so an ordinary sync
@@ -958,6 +999,7 @@ async function afterSignIn(mode, prev) {
             if (!auth)
                 return;
         }
+        shelfKnown = true;
         offerAside();
     }
     catch (e) { /* offline; will sync on next change/load */ }
@@ -967,6 +1009,12 @@ async function afterSignIn(mode, prev) {
         renderStorageStatus();
         if (auth)
             maybePendingClubJoin(); // an invite link may have been waiting on this sign-in
+        if (auth && shelfKnown)
+            maybeShowOnboarding();
+        if (auth) {
+            loadMyProfile(true);
+            maybePendingReader();
+        }
     }
 }
 function accountFirstName(u) { return ((u && u.fullName) || "").trim().split(/\s+/)[0] || (u && u.email) || "this account"; }
@@ -985,7 +1033,7 @@ function switchShelf(owner, dirty, serverBlob, updatedAt) {
     replaceLocal(serverBlob ? normalize(serverBlob) : defaultState(), serverBlob ? updatedAt : null);
     const who = owner.email || "the previous account";
     logConflict("sign-in", "switched account; left " + who + "'s " + books + " books out of it");
-    toast("🔀", "Signed in as " + accountFirstName(auth && auth.user), dirty ? "The " + books + " books here were " + who + "'s. Their unsynced changes are kept on this device for when they sign in again."
+    toast("arrows-exchange", "Signed in as " + accountFirstName(auth && auth.user), dirty ? "The " + books + " books here were " + who + "'s. Their unsynced changes are kept on this device for when they sign in again."
         : "The " + books + " books here were " + who + "'s, and they're safe in that account.");
 }
 // The account's books have been waiting here since someone else signed in on
@@ -996,7 +1044,7 @@ function offerAside() {
         return;
     saveAside(null);
     saveReplaced(Object.assign({}, a, { reason: "unsynced" }));
-    toastAction("🛟", "Unsynced changes found", "This device kept " + a.books + " book" + (a.books === 1 ? "" : "s") + " from your last session that never reached your account.", "Restore", () => restoreReplaced(false));
+    toastAction("lifebuoy", "Unsynced changes found", "This device kept " + a.books + " book" + (a.books === 1 ? "" : "s") + " from your last session that never reached your account.", "Restore", () => restoreReplaced(false));
 }
 // Both sides have books. Every option says what it does to which shelf, and
 // whichever shelf loses is kept on this device first. No OK/Cancel: Cancel is
@@ -1022,7 +1070,7 @@ async function askSignInChoice(serverBlob, updatedAt, prev) {
     logConflict("sign-in", "uploaded this device's copy; kept the account's here");
     keepAside("account", normalize(serverBlob), me);
     if (await pushData(true))
-        toastAction("🛟", "Uploaded this device's books", "The account's " + pl(theirs) + " were saved on this device first.", "Undo", () => restoreReplaced(false));
+        toastAction("lifebuoy", "Uploaded this device's books", "The account's " + pl(theirs) + " were saved on this device first.", "Undo", () => restoreReplaced(false));
 }
 // Undo a sign-in that hasn't changed anything yet: end the session and put the
 // device back exactly as it was, signed out with its own shelf and sync base.
@@ -1034,7 +1082,7 @@ async function abandonSignIn(prev) {
     saveSignedOut(prev ? prev.owner : null);
     saveSyncBase(prev ? prev.base : null);
     renderAccount();
-    toast("👋", "Signed out", "Nothing was changed.");
+    toast("hand-stop", "Signed out", "Nothing was changed.");
 }
 function schedulePush() {
     if (!syncEnabled() || !auth)
@@ -1090,7 +1138,7 @@ async function pushNow(force) {
             keepAside("other-device", normalize(data.blob), auth.user);
             const ok = await pushNow(true); // not pushData: this IS the queue's current turn
             if (ok)
-                toastAction("🛟", "Kept this device's version", "The other version was saved on this device first.", "Undo", () => restoreReplaced(false));
+                toastAction("lifebuoy", "Kept this device's version", "The other version was saved on this device first.", "Undo", () => restoreReplaced(false));
             return ok;
         }
         if (res.ok && data) {
@@ -1124,7 +1172,7 @@ async function pullData() {
         }
         if (data.blob) {
             const serverU = data.updatedAt || "";
-            const base = loadSyncBase();
+            const base = state.updatedAt ? loadSyncBase() : null; // an untouched shelf takes the account's
             if (base) {
                 // Three-way, against the version both sides last agreed on — clocks on
                 // two devices can't settle this, and "server newer" used to adopt the
@@ -1153,6 +1201,7 @@ async function pullData() {
         }
         markSynced();
         setSyncStatus("idle");
+        maybeShowOnboarding();
     }
     catch (e) {
         setSyncStatus(navigator.onLine === false ? "offline" : "error");
@@ -1193,7 +1242,7 @@ function handleAuthExpired() {
     saveAuth(null);
     renderAccount();
     setSyncStatus("needslogin");
-    toast("🔑", "Please log in again", "Your session ended. Anything you changed on this device is kept and syncs once you're back.");
+    toast("key", "Please log in again", "Your session ended. Anything you changed on this device is kept and syncs once you're back.");
 }
 // A sync just found the session over. The login screen takes over at once, so
 // nothing more can be changed until the account is back.
@@ -1208,11 +1257,13 @@ function forgetPersonalCaches() {
     catch (e) { /* ignore */ }
     discoverCache = null;
     lastDiscoverPicks = [];
+    keepProfile(null);
+    profileAnswered = false;
+    shelfReady = false;
 }
 // Signing out is a privacy boundary: back the data up to the account,
 // then leave this device as a blank shelf (nothing of the previous user).
 async function logout() {
-    closeAccountMenu();
     if (!confirm("Sign out on this device?\n\nYour books stay safely in your account, but they'll be removed from this device until you sign in again."))
         return;
     clearTimeout(pushTimer);
@@ -1239,6 +1290,7 @@ async function logout() {
     catch (e) { /* ignore */ }
     try {
         localStorage.removeItem(STORAGE_KEY);
+        localStorage.removeItem(ONBOARD_KEY);
     }
     catch (e) { /* ignore */ }
     forgetPersonalCaches();
@@ -1253,7 +1305,7 @@ async function logout() {
     render();
     renderAccount();
     renderStorageStatus();
-    toast("👋", "Signed out", "Your books are safe in your account. Log in to bring them back.");
+    toast("hand-stop", "Signed out", "Your books are safe in your account. Log in to bring them back.");
 }
 // ---- the login screen --------------------------------------------------------
 // Signed out, the login screen IS the app: a full page, not a popup over a shelf
@@ -1338,7 +1390,7 @@ function clearPasswordFields(scope) {
     if (!form)
         return;
     form.querySelectorAll('input[type="password"]').forEach((i) => { i.value = ""; i.type = "password"; });
-    form.querySelectorAll(".pw-reveal").forEach((b) => { b.classList.remove("on"); b.textContent = "👁️"; });
+    form.querySelectorAll(".pw-reveal").forEach((b) => { b.classList.remove("on"); b.innerHTML = ico("eye"); });
     ["auth", "reset", "pw"].forEach((p) => renderStrength(p, ""));
 }
 // The health endpoint says which optional features this deployment has. Fetched
@@ -1390,7 +1442,7 @@ async function onAuthSubmit(e) {
         const mode = authMode;
         clearPasswordFields("#auth-form");
         closeModals();
-        toast("✅", mode === "register" ? "Account created" : "Signed in", user.fullName);
+        toast("circle-check", mode === "register" ? "Account created" : "Signed in", user.fullName);
         await afterSignIn(resumed ? "resume" : mode, prev);
     }
     catch (err2) {
@@ -1494,7 +1546,7 @@ async function onResetSubmit(e) {
         clearPasswordFields("#reset-set-form");
         closeModals();
         await afterSignIn(resumed ? "resume" : "login", prev);
-        toast("🔑", "Password changed", "You're signed in on this device. Other devices need the new password.");
+        toast("key", "Password changed", "You're signed in on this device. Other devices need the new password.");
     }
     catch (e2) {
         err.textContent = "Couldn't reach the server. Check your connection and try again.";
@@ -1505,7 +1557,6 @@ async function onResetSubmit(e) {
 }
 // ---- change password (signed in) --------------------------------------------
 function openPasswordModal() {
-    closeAccountMenu();
     if (!auth) {
         openAuthGate("login");
         return;
@@ -1567,7 +1618,7 @@ async function onPasswordSubmit(e) {
         clearPasswordFields("#password-form");
         closeModals();
         renderAccount();
-        toast("🔑", "Password changed", "Your other devices have been signed out.");
+        toast("key", "Password changed", "Your other devices have been signed out.");
     }
     catch (e2) {
         err.textContent = "Couldn't reach the server. Check your connection and try again.";
@@ -1576,8 +1627,6 @@ async function onPasswordSubmit(e) {
         submit.disabled = false;
     }
 }
-function closeAccountMenu() { const m = $("#account-menu"); if (m)
-    m.hidden = true; }
 function renderTitle() {
     const first = auth && auth.user ? (auth.user.fullName || "").trim().split(/\s+/)[0] : "";
     const title = first ? first + "'s Bookshelf" : "Enkela's Bookshelf";
@@ -1588,27 +1637,12 @@ function renderTitle() {
 }
 function renderAccount() {
     renderTitle();
-    const wrap = $("#account-wrap");
-    if (!wrap)
-        return;
-    if (!syncEnabled()) {
-        wrap.style.display = "none";
-        return;
+    if (activeView === "profile") {
+        renderProfile();
+        renderSettings();
     }
-    wrap.style.display = "";
-    const btn = $("#btn-account");
-    if (auth && auth.user) {
-        const first = (auth.user.fullName || "").split(" ")[0] || "Account";
-        btn.textContent = "☁️ " + first;
-        btn.title = "Signed in as " + auth.user.fullName + " (" + auth.user.email + ")";
-        $("#am-name").textContent = auth.user.fullName + " · " + auth.user.email;
-    }
-    else {
-        btn.textContent = "👤 Sign in";
-        btn.title = "Sign in to sync your books across devices";
-    }
-    closeAccountMenu();
-    renderGate();
+    if (syncEnabled())
+        renderGate();
 }
 // ---------------------------------------------------------------------------
 // Offline + persistent storage
@@ -1639,7 +1673,7 @@ async function setupOfflineAndPersistence() {
             if (!hadController || reloading)
                 return;
             if (appIsBusy()) {
-                toastAction("✨", "Update ready", "Reload to finish updating the app.", "Reload", () => location.reload());
+                toastAction("sparkles", "Update ready", "Reload to finish updating the app.", "Reload", () => location.reload());
                 return;
             }
             reloading = true;
@@ -1663,14 +1697,43 @@ async function setupOfflineAndPersistence() {
 // ---------------------------------------------------------------------------
 // Derived values
 // ---------------------------------------------------------------------------
+// Every page ever logged for the book, across all its reads. For "where am I in
+// it", use currentPages.
 function pagesRead(book) { return book.logs.reduce((s, l) => s + (Number(l.pages) || 0), 0); }
+// A re-read in progress needs no field of its own (the phone app drops book
+// fields it doesn't know): it is a book being read again, started after the last
+// time it was finished. A finished book corrected back to "Currently reading"
+// keeps its old start date, so it isn't mistaken for one.
+function lastFinishTime(b) {
+    return (b.finishHistory || []).reduce((m, f) => Math.max(m, (f.date && new Date(f.date).getTime()) || 0), 0);
+}
+function isRereading(b) {
+    return b.status === "reading" && (b.finishHistory || []).length > 0 && !!b.startedAt && new Date(b.startedAt).getTime() > lastFinishTime(b);
+}
+// Read to the end at least once. Reading it again doesn't undo that, so a book
+// mustn't leave the year's count or the badges the day its re-read begins.
+function hasFinished(b) { return b.status === "finished" || isRereading(b); }
+/** The sessions of the read in progress: all of them, unless this is a re-read. */
+function currentLogs(b) {
+    if (!isRereading(b))
+        return b.logs.slice();
+    const since = new Date(b.startedAt).getTime();
+    return b.logs.filter((l) => new Date(l.date).getTime() >= since);
+}
+/** How far into the book the reader is, on this read. */
+function currentPages(b) {
+    const read = currentLogs(b).reduce((s, l) => s + (Number(l.pages) || 0), 0);
+    // Two reads of a 300-page book log 600 pages; it's still a 300-page book.
+    return b.status === "finished" && b.readCount > 1 && b.totalPages ? Math.min(read, b.totalPages) : read;
+}
 // Cumulative pages read *before* a given session — i.e. the page you were on
 // when that session began. For a brand-new log (log == null) that's everything
 // read so far. For an edit, it's the sum of every earlier session by date.
 function pagesBefore(book, log) {
     if (!log)
-        return pagesRead(book);
-    const sorted = [...book.logs].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+        return currentPages(book);
+    const now = currentLogs(book);
+    const sorted = (now.some((l) => l.id === log.id) ? now : [...book.logs]).sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
     let sum = 0;
     for (const l of sorted) {
         if (l.id === log.id)
@@ -1682,7 +1745,7 @@ function pagesBefore(book, log) {
 // NB: the cached list getters below hand back a shared array — read it, filter
 // it, or sort a copy, but never sort or splice the returned value in place.
 function totalPagesRead() { return derived("totalPagesRead", () => state.books.reduce((s, b) => s + pagesRead(b), 0)); }
-function booksFinished() { return derived("booksFinished", () => state.books.filter((b) => b.status === "finished")); }
+function booksFinished() { return derived("booksFinished", () => state.books.filter(hasFinished)); }
 function libraryBooks() { return derived("libraryBooks", () => state.books.filter((b) => b.status === "finished" || b.status === "dnf")); }
 function booksFinishedInYear(year) {
     return booksFinished().filter((b) => b.finishedAt && new Date(b.finishedAt).getFullYear() === year).length;
@@ -1748,11 +1811,11 @@ function readingStreak() { return derived("readingStreak", () => streakFromDays(
 function estimateFinish(book) {
     if (book.status !== "reading" || !book.totalPages)
         return null;
-    const read = pagesRead(book);
+    const read = currentPages(book);
     const remaining = book.totalPages - read;
     if (remaining <= 0)
         return null;
-    const days = Array.from(new Set(book.logs.map((l) => startOfDay(new Date(l.date))))).filter((n) => !isNaN(n)).sort((a, b) => a - b);
+    const days = Array.from(new Set(currentLogs(book).map((l) => startOfDay(new Date(l.date))))).filter((n) => !isNaN(n)).sort((a, b) => a - b);
     if (days.length < 2)
         return null;
     const spanDays = Math.max(1, dayspan(days[0], days[days.length - 1]) + 1);
@@ -1821,7 +1884,7 @@ function badgeFactsFrom(books, shelfObjects) {
             if (hour >= 23)
                 f.midnight = true;
         });
-        if (b.status !== "finished")
+        if (!hasFinished(b))
             return;
         f.finished++;
         if (b.review && b.review.trim())
@@ -1846,7 +1909,7 @@ function badgeFactsFrom(books, shelfObjects) {
             seriesCounts[series] = (seriesCounts[series] || 0) + 1;
             f.longestSeries = Math.max(f.longestSeries, seriesCounts[series]);
         }
-        if (b.startedAt && b.finishedAt && startOfDay(new Date(b.startedAt)) === startOfDay(new Date(b.finishedAt))) {
+        if (b.status === "finished" && b.startedAt && b.finishedAt && startOfDay(new Date(b.startedAt)) === startOfDay(new Date(b.finishedAt))) {
             f.sameDayFinish = true;
         }
     });
@@ -1862,62 +1925,62 @@ function computeBadgesUncached() {
     const goal = state.settings.goal;
     const streak = streakFromDays(f.days);
     const list = [];
-    const add = (id, group, emoji, title, desc, value, target) => list.push({ id, group, emoji, title, desc, value, target, unlocked: value >= target });
+    const add = (id, group, icon, title, desc, value, target) => list.push({ id, group, icon, title, desc, value, target, unlocked: value >= target });
     // A badge that either has happened or hasn't — no half-way to show.
-    const flag = (id, group, emoji, title, desc, done) => add(id, group, emoji, title, desc, done ? 1 : 0, 1);
-    PAGE_MILESTONES.forEach((m) => add("pages-" + m.n, "pages", m.emoji, m.title, m.desc, f.pagesRead, m.n));
-    BOOK_MILESTONES.forEach((m) => add("books-" + m.n, "books", m.emoji, m.title, m.desc, f.finished, m.n));
+    const flag = (id, group, icon, title, desc, done) => add(id, group, icon, title, desc, done ? 1 : 0, 1);
+    PAGE_MILESTONES.forEach((m) => add("pages-" + m.n, "pages", m.icon, m.title, m.desc, f.pagesRead, m.n));
+    BOOK_MILESTONES.forEach((m) => add("books-" + m.n, "books", m.icon, m.title, m.desc, f.finished, m.n));
     // Streak badges measure the *longest* run, not the current one — losing a
     // streak shouldn't take a badge away that was genuinely earned.
-    STREAK_MILESTONES.forEach((m) => add("streak-" + m.n, "streaks", m.emoji, m.title, m.n + "-day reading streak", streak.longest, m.n));
+    STREAK_MILESTONES.forEach((m) => add("streak-" + m.n, "streaks", m.icon, m.title, m.n + "-day reading streak", streak.longest, m.n));
     // Variety — what she reads, not how much.
-    add("genres-10", "variety", "🎭", "Genre Hopper", "Finished books in 10 genres", f.genres.size, 10);
-    add("genres-20", "variety", "🧬", "Omnivore", "Finished books in 20 genres", f.genres.size, 20);
-    add("authors-10", "variety", "👥", "Ten Voices", "Finished 10 different authors", f.authors.size, 10);
-    add("authors-50", "variety", "🏟️", "Fifty Voices", "Finished 50 different authors", f.authors.size, 50);
-    add("initials-10", "variety", "🔤", "A to Z", "Authors starting with 10 different letters", f.initials.size, 10);
-    add("formats-all", "variety", "🎛️", "Every Format", "Finished a paper book, an ebook and an audiobook", f.formats.size, 3);
-    add("decades-5", "variety", "⏳", "Five Decades", "Finished books from 5 decades", f.decades.size, 5);
-    add("decades-10", "variety", "🏺", "A Century Apart", "Finished books from 10 decades", f.decades.size, 10);
-    flag("pre1900", "variety", "🪔", "Classicist", "Finished something written before 1900", (f.oldestPublished ?? 9999) < 1900);
-    add("series-3", "variety", "🔗", "Series Devotee", "Finished 3 books in one series", f.longestSeries, 3);
-    add("series-7", "variety", "🧶", "Saga Reader", "Finished 7 books in one series", f.longestSeries, 7);
-    flag("everest", "variety", "🏔️", "Everest", "Finished an 800-page book", f.biggestBook >= 800);
+    add("genres-10", "variety", "masks-theater", "Genre Hopper", "Finished books in 10 genres", f.genres.size, 10);
+    add("genres-20", "variety", "dna-2", "Omnivore", "Finished books in 20 genres", f.genres.size, 20);
+    add("authors-10", "variety", "users", "Ten Voices", "Finished 10 different authors", f.authors.size, 10);
+    add("authors-50", "variety", "building-stadium", "Fifty Voices", "Finished 50 different authors", f.authors.size, 50);
+    add("initials-10", "variety", "abc", "A to Z", "Authors starting with 10 different letters", f.initials.size, 10);
+    add("formats-all", "variety", "adjustments-horizontal", "Every Format", "Finished a paper book, an ebook and an audiobook", f.formats.size, 3);
+    add("decades-5", "variety", "hourglass", "Five Decades", "Finished books from 5 decades", f.decades.size, 5);
+    add("decades-10", "variety", "history", "A Century Apart", "Finished books from 10 decades", f.decades.size, 10);
+    flag("pre1900", "variety", "candle", "Classicist", "Finished something written before 1900", (f.oldestPublished ?? 9999) < 1900);
+    add("series-3", "variety", "link", "Series Devotee", "Finished 3 books in one series", f.longestSeries, 3);
+    add("series-7", "variety", "needle-thread", "Saga Reader", "Finished 7 books in one series", f.longestSeries, 7);
+    flag("everest", "variety", "mountain", "Everest", "Finished an 800-page book", f.biggestBook >= 800);
     // Notes and quotes — the shelf as a scrapbook.
-    add("quotes-1", "curation", "💬", "First Quote", "Saved a quote", f.quotes, 1);
-    add("quotes-25", "curation", "🪞", "Commonplace Book", "Saved 25 quotes", f.quotes, 25);
-    add("journal-1", "curation", "🗒️", "First Note", "Wrote a journal entry", f.journal, 1);
-    add("journal-50", "curation", "📔", "Journal Keeper", "Wrote 50 journal entries", f.journal, 50);
-    add("vocab-10", "curation", "🧠", "Word Hoard", "Noted 10 new words", f.vocab, 10);
-    add("characters-5", "curation", "🕵️", "Cast List", "Noted 5 characters", f.characters, 5);
-    add("reviews-25", "curation", "📰", "Regular Reviewer", "Reviewed 25 books", f.reviews, 25);
-    add("rated-25", "curation", "🌠", "Star Giver", "Rated 25 books", f.rated, 25);
-    flag("onestar", "curation", "🗯️", "Honest Critic", "Gave a one-star rating", f.oneStar);
-    flag("dnf-said-why", "curation", "🚪", "Life's Too Short", "Put a book down and said why", f.abandoned);
-    add("collections-3", "curation", "🗂️", "Curator", "Sorted books into 3 collections", f.collections.size, 3);
-    add("shelf-objects-5", "curation", "🪴", "Interior Decorator", "Put 5 things on your shelf", f.shelfObjects, 5);
-    add("noted-20", "curation", "🖊️", "Margin Notes", "Left a note on 20 sittings", f.notedSessions, 20);
+    add("quotes-1", "curation", "message-circle", "First Quote", "Saved a quote", f.quotes, 1);
+    add("quotes-25", "curation", "quote", "Commonplace Book", "Saved 25 quotes", f.quotes, 25);
+    add("journal-1", "curation", "note", "First Note", "Wrote a journal entry", f.journal, 1);
+    add("journal-50", "curation", "notebook", "Journal Keeper", "Wrote 50 journal entries", f.journal, 50);
+    add("vocab-10", "curation", "brain", "Word Hoard", "Noted 10 new words", f.vocab, 10);
+    add("characters-5", "curation", "spy", "Cast List", "Noted 5 characters", f.characters, 5);
+    add("reviews-25", "curation", "news", "Regular Reviewer", "Reviewed 25 books", f.reviews, 25);
+    add("rated-25", "curation", "stars", "Star Giver", "Rated 25 books", f.rated, 25);
+    flag("onestar", "curation", "message-exclamation", "Honest Critic", "Gave a one-star rating", f.oneStar);
+    flag("dnf-said-why", "curation", "door-exit", "Life's Too Short", "Put a book down and said why", f.abandoned);
+    add("collections-3", "curation", "library", "Curator", "Sorted books into 3 collections", f.collections.size, 3);
+    add("shelf-objects-5", "curation", "plant", "Interior Decorator", "Put 5 things on your shelf", f.shelfObjects, 5);
+    add("noted-20", "curation", "ballpen", "Margin Notes", "Left a note on 20 sittings", f.notedSessions, 20);
     // Habits — when and how she reads.
-    flag("early-bird", "habits", "🌅", "Early Bird", "Read before 7am", f.earlyBird);
-    flag("midnight", "habits", "🌜", "Midnight Reader", "Read after 11pm", f.midnight);
-    flag("weekend", "habits", "🛋️", "Whole Weekend", "Read both days of one weekend", f.fullWeekend);
-    flag("day-200", "habits", "🏃", "Marathon Day", "200 pages in one day", f.bestDay >= 200);
-    flag("day-500", "habits", "🌪️", "Whirlwind", "500 pages in one day", f.bestDay >= 500);
-    flag("sitting-150", "habits", "🪑", "One Sitting", "150 pages in a single sitting", f.bestSitting >= 150);
-    add("minutes-600", "habits", "🎧", "Ten Hours In", "10 hours of timed reading", Math.floor(f.minutes), 600);
-    add("minutes-3000", "habits", "🎙️", "Fifty Hours In", "50 hours of timed reading", Math.floor(f.minutes), 3000);
-    add("sessions-100", "habits", "⏱️", "A Hundred Sittings", "Logged 100 reading sessions", f.sessions, 100);
-    add("sessions-500", "habits", "🧾", "Five Hundred Sittings", "Logged 500 reading sessions", f.sessions, 500);
-    add("days-100", "habits", "🌤️", "Hundred Days Read", "Read on 100 different days", f.days.size, 100);
-    add("days-365", "habits", "🌞", "A Year of Days", "Read on 365 different days", f.days.size, 365);
-    add("reread-2", "habits", "🔁", "Second Time Around", "Read a book twice", f.reReads, 2);
-    add("reread-3", "habits", "♾️", "Old Friend", "Read a book three times", f.reReads, 3);
-    add("moods-5", "habits", "🎨", "Many Moods", "Logged 5 different moods", f.moods.size, 5);
-    flag("one-day-read", "habits", "🎬", "One-Day Read", "Started and finished a book in a day", f.sameDayFinish);
+    flag("early-bird", "habits", "sunrise", "Early Bird", "Read before 7am", f.earlyBird);
+    flag("midnight", "habits", "moon-stars", "Midnight Reader", "Read after 11pm", f.midnight);
+    flag("weekend", "habits", "sofa", "Whole Weekend", "Read both days of one weekend", f.fullWeekend);
+    flag("day-200", "habits", "run", "Marathon Day", "200 pages in one day", f.bestDay >= 200);
+    flag("day-500", "habits", "tornado", "Whirlwind", "500 pages in one day", f.bestDay >= 500);
+    flag("sitting-150", "habits", "armchair", "One Sitting", "150 pages in a single sitting", f.bestSitting >= 150);
+    add("minutes-600", "habits", "headphones", "Ten Hours In", "10 hours of timed reading", Math.floor(f.minutes), 600);
+    add("minutes-3000", "habits", "microphone", "Fifty Hours In", "50 hours of timed reading", Math.floor(f.minutes), 3000);
+    add("sessions-100", "habits", "stopwatch", "A Hundred Sittings", "Logged 100 reading sessions", f.sessions, 100);
+    add("sessions-500", "habits", "receipt", "Five Hundred Sittings", "Logged 500 reading sessions", f.sessions, 500);
+    add("days-100", "habits", "sun", "Hundred Days Read", "Read on 100 different days", f.days.size, 100);
+    add("days-365", "habits", "sun-high", "A Year of Days", "Read on 365 different days", f.days.size, 365);
+    add("reread-2", "habits", "repeat", "Second Time Around", "Read a book twice", f.reReads, 2);
+    add("reread-3", "habits", "infinity", "Old Friend", "Read a book three times", f.reReads, 3);
+    add("moods-5", "habits", "mood-smile", "Many Moods", "Logged 5 different moods", f.moods.size, 5);
+    flag("one-day-read", "habits", "movie", "One-Day Read", "Started and finished a book in a day", f.sameDayFinish);
     // Milestones. A goal target of zero is "no goal", not "a goal of nothing" —
     // Infinity keeps it locked rather than unlocking on day one for everybody.
-    add("goal-" + goal.year, "special", "🎯", "Goal Crusher", "Hit your " + goal.year + " reading goal", booksFinishedInYear(goal.year), goal.target > 0 ? goal.target : Infinity);
-    flag("first-rating", "special", "🌟", "Critic", "Rated your first book", f.rated > 0);
+    add("goal-" + goal.year, "special", "target", "Goal Crusher", "Hit your " + goal.year + " reading goal", booksFinishedInYear(goal.year), goal.target > 0 ? goal.target : Infinity);
+    flag("first-rating", "special", "speakerphone", "Critic", "Rated your first book", f.rated > 0);
     return list;
 }
 // The locked badges closest to being earned. Someone sitting on "58 of 71"
@@ -1940,7 +2003,7 @@ function checkNewBadges() {
     badges.forEach((b) => {
         if (b.unlocked && !knownBadges.has(b.id)) {
             knownBadges.add(b.id);
-            toast(b.emoji, "Achievement unlocked!", b.title + " — " + b.desc, true);
+            toast(b.icon, "Achievement unlocked!", b.title + " — " + b.desc, true);
             if (b.id.indexOf("goal-") === 0)
                 confetti();
         }
@@ -1952,23 +2015,23 @@ function computeChallenges() {
     const finishedYr = booksFinished().filter((b) => b.finishedAt && new Date(b.finishedAt).getFullYear() === year);
     const genresYr = new Set();
     finishedYr.forEach((b) => (b.tags || []).forEach((t) => genresYr.add(t.toLowerCase())));
-    const chunky = state.books.some((b) => b.status === "finished" && b.totalPages >= 500);
+    const chunky = state.books.some((b) => hasFinished(b) && b.totalPages >= 500);
     const decades = new Set();
-    state.books.filter((b) => b.status === "finished" && b.publishedYear).forEach((b) => decades.add(Math.floor(b.publishedYear / 10)));
-    const reviews = state.books.filter((b) => b.status === "finished" && b.review && b.review.trim()).length;
+    state.books.filter((b) => hasFinished(b) && b.publishedYear).forEach((b) => decades.add(Math.floor(b.publishedYear / 10)));
+    const reviews = state.books.filter((b) => hasFinished(b) && b.review && b.review.trim()).length;
     const monthsRead = new Set();
     finishedYr.forEach((b) => monthsRead.add(new Date(b.finishedAt).getMonth()));
-    const fiveStar = state.books.some((b) => b.status === "finished" && b.rating === 5);
+    const fiveStar = state.books.some((b) => hasFinished(b) && b.rating === 5);
     const speed = state.books.some((b) => b.status === "finished" && b.startedAt && b.finishedAt && (() => { const d = (new Date(b.finishedAt).getTime() - new Date(b.startedAt).getTime()) / DAY; return d >= 0 && d <= 7; })());
     const monthTarget = new Date().getFullYear() === year ? new Date().getMonth() + 1 : 12;
     const list = [
-        { id: "genres5", emoji: "🌈", title: "Well-Rounded", desc: "Read 5 genres in " + year, value: genresYr.size, target: 5 },
-        { id: "chunky", emoji: "🧱", title: "Chunky Read", desc: "Finish a 500+ page book", value: chunky ? 1 : 0, target: 1 },
-        { id: "decades3", emoji: "🕰️", title: "Time Traveler", desc: "Books from 3 decades", value: decades.size, target: 3 },
-        { id: "reviews5", emoji: "✍️", title: "The Reviewer", desc: "Write 5 reviews", value: reviews, target: 5 },
-        { id: "months", emoji: "📆", title: "Every Month", desc: "A book each month of " + year, value: monthsRead.size, target: monthTarget },
-        { id: "fivestar", emoji: "💯", title: "Instant Classic", desc: "Give a 5-star rating", value: fiveStar ? 1 : 0, target: 1 },
-        { id: "speed", emoji: "⚡", title: "Speed Reader", desc: "Finish a book in ≤7 days", value: speed ? 1 : 0, target: 1 },
+        { id: "genres5", icon: "rainbow", title: "Well-Rounded", desc: "Read 5 genres in " + year, value: genresYr.size, target: 5 },
+        { id: "chunky", icon: "wall", title: "Chunky Read", desc: "Finish a 500+ page book", value: chunky ? 1 : 0, target: 1 },
+        { id: "decades3", icon: "clock", title: "Time Traveler", desc: "Books from 3 decades", value: decades.size, target: 3 },
+        { id: "reviews5", icon: "pencil", title: "The Reviewer", desc: "Write 5 reviews", value: reviews, target: 5 },
+        { id: "months", icon: "calendar-month", title: "Every Month", desc: "A book each month of " + year, value: monthsRead.size, target: monthTarget },
+        { id: "fivestar", icon: "award", title: "Instant Classic", desc: "Give a 5-star rating", value: fiveStar ? 1 : 0, target: 1 },
+        { id: "speed", icon: "bolt", title: "Speed Reader", desc: "Finish a book in ≤7 days", value: speed ? 1 : 0, target: 1 },
     ];
     return list.map((c) => ({ ...c, unlocked: c.value >= c.target }));
 }
@@ -2156,7 +2219,7 @@ async function backfillCovers(force) {
         if (todo.length)
             commit({ background: true });
         if (found)
-            toast("🖼", "Covers found", found + " missing cover" + (found === 1 ? "" : "s") + " filled in");
+            toast("photo", "Covers found", found + " missing cover" + (found === 1 ? "" : "s") + " filled in");
     }
     finally {
         coverBackfillBusy = false;
@@ -2176,6 +2239,7 @@ const VIEW_RENDERERS = {
     goals: () => renderGoal(),
     stats: () => { renderStatsView(); renderInsights(); },
     achievements: () => renderAchievements(),
+    profile: () => { renderProfile(); renderSettings(); },
 };
 // Views whose DOM no longer matches the data because they were hidden when it
 // changed. switchView rebuilds one the moment it becomes visible.
@@ -2196,21 +2260,23 @@ function render() {
     // commit was pure waste — and the eReader commits once a minute while you read.
     Object.keys(VIEW_RENDERERS).forEach((v) => staleViews.add(v));
     renderActiveView();
-    const sm = $("#settings-modal");
-    if (sm && !sm.hidden)
-        renderSettings(); // keep Settings live if it's open
     refreshDetail(); // keep the open book page in sync with data changes
     if (PERF)
         console.log("[perf] render " + Math.round(performance.now() - perfT0) + "ms · " + activeView + " · " + state.books.length + " books");
 }
 function renderStats() {
     const streak = readingStreak();
+    // Phones show the one line everywhere but Progress › Stats, which has the
+    // tiles; bigger screens show the tiles (styles.css picks).
     $("#stats-strip").innerHTML = `
+      <button type="button" class="stats-line" id="stats-line" aria-label="Your reading stats">
+        <span><b>${num(booksFinished().length)}</b> read</span><span><b>${num(totalPagesRead())}</b> pages</span><span>${ico("flame")} <b>${num(streak.current)}</b>-day streak</span><span class="stats-go" aria-hidden="true">›</span>
+      </button>
       <div class="stat"><div class="num">${num(booksFinished().length)}</div><div class="lbl">Books read</div></div>
       <div class="stat"><div class="num">${num(totalPagesRead())}</div><div class="lbl">Pages read</div></div>
       <div class="stat"><div class="num">${num(state.books.filter((b) => b.status === "reading").length)}</div><div class="lbl">Reading now</div></div>
-      <div class="stat"><div class="num">${num(streak.current)}</div><div class="lbl">Day streak 🔥</div></div>
-      <div class="stat"><div class="num">${num(state.books.filter((b) => b.owned).length)}</div><div class="lbl">Books owned 🏠</div></div>
+      <div class="stat"><div class="num">${num(streak.current)}</div><div class="lbl">Day streak ${ico("flame")}</div></div>
+      <div class="stat"><div class="num">${num(state.books.filter((b) => b.owned).length)}</div><div class="lbl">Books owned ${ico("home")}</div></div>
       <div class="stat"><div class="num">${num(computeBadges().filter((b) => b.unlocked).length)}</div><div class="lbl">Badges earned</div></div>`;
 }
 // --- Insights: reading rhythm (#9), taste profile (#6), gentle coach (#3) ---
@@ -2251,7 +2317,7 @@ function sessionInsights() {
     };
 }
 function tasteProfile() {
-    const finished = state.books.filter((b) => b.status === "finished");
+    const finished = state.books.filter(hasFinished);
     if (finished.length < 2)
         return null;
     const genre = {};
@@ -2277,23 +2343,23 @@ function coachNudges() {
     const nudges = [];
     const unreadOwned = state.books.filter((b) => b.owned && b.status !== "finished" && b.status !== "dnf" && pagesRead(b) === 0);
     if (unreadOwned.length >= 3)
-        nudges.push(`You already own <strong>${unreadOwned.length}</strong> unread books — a ready-made shelf, no shopping needed. 📚`);
+        nudges.push(`You already own <strong>${unreadOwned.length}</strong> unread books — a ready-made shelf, no shopping needed.`);
     const tbr = state.books.filter((b) => b.status === "want").slice().sort((a, b) => new Date(a.addedAt || 0).getTime() - new Date(b.addedAt || 0).getTime())[0];
     if (tbr) {
         const days = Math.floor((Date.now() - new Date(tbr.addedAt).getTime()) / DAY);
         if (days >= 120)
-            nudges.push(`“${esc(tbr.title)}” has waited <strong>${days} days</strong> on your list. Read it soon, or let it go — both are fine. 🕊️`);
+            nudges.push(`“${esc(tbr.title)}” has waited <strong>${days} days</strong> on your list. Read it soon, or let it go — both are fine.`);
     }
     const dnf = state.books.filter((b) => b.status === "dnf");
     if (dnf.length >= 2)
-        nudges.push(`You set aside <strong>${dnf.length}</strong> books this year — that's time saved for books you'll love, not something to feel bad about. ✨`);
+        nudges.push(`You set aside <strong>${dnf.length}</strong> books this year — that's time saved for books you'll love, not something to feel bad about.`);
     return nudges;
 }
-function insightCard(emoji, title, lines) {
+function insightCard(icon, title, lines) {
     const items = lines.filter(Boolean).map((l) => `<p>${l}</p>`).join("");
     if (!items)
         return "";
-    return `<div class="insight-card"><div class="insight-emoji">${emoji}</div><div><h4>${esc(title)}</h4>${items}</div></div>`;
+    return `<div class="insight-card"><div class="insight-emoji">${ico(icon)}</div><div><h4>${esc(title)}</h4>${items}</div></div>`;
 }
 // ---- Shelf intelligence: what's sitting on the shelf, and what's missing --
 function unreadOwnedBooks() {
@@ -2315,9 +2381,9 @@ function shelfInsightLines() {
     } });
     let openSeries = 0, ex = null;
     Object.values(bySeries).forEach((list) => {
-        if (!list.some((b) => b.status === "finished"))
+        if (!list.some(hasFinished))
             return;
-        const next = list.filter((b) => b.status !== "finished" && b.status !== "dnf")
+        const next = list.filter((b) => !hasFinished(b) && b.status !== "dnf")
             .sort((a, b) => (a.seriesNumber == null ? 999 : a.seriesNumber) - (b.seriesNumber == null ? 999 : b.seriesNumber))[0];
         if (next) {
             openSeries++;
@@ -2331,7 +2397,7 @@ function shelfInsightLines() {
     if (dupes.length)
         lines.push(`<strong>${dupes.length}</strong> possible duplicate edition${dupes.length === 1 ? "" : "s"} — Shelf Doctor can merge them`);
     // Genre gap: a favourite genre with nothing waiting on the TBR/shelf.
-    const finished = state.books.filter((b) => b.status === "finished");
+    const finished = state.books.filter(hasFinished);
     if (finished.length >= 3) {
         const tally = {};
         finished.forEach((b) => (b.tags || []).forEach((t) => { tally[t] = (tally[t] || 0) + 1; }));
@@ -2387,25 +2453,25 @@ function renderInsights() {
     const shelf = shelfInsightLines();
     const mood = moodMatchLine();
     if (shelf.length)
-        cards.push(insightCard("🧭", "Shelf insights", shelf));
+        cards.push(insightCard("compass", "Shelf insights", shelf));
     if (mood)
-        cards.push(insightCard("🎯", "For right now", [mood]));
+        cards.push(insightCard("target", "For right now", [mood]));
     if (s)
-        cards.push(insightCard("⏰", "Your reading rhythm", [
+        cards.push(insightCard("clock", "Your reading rhythm", [
             s.bestTime ? `You read most in the <strong>${s.bestTime.toLowerCase()}</strong>` : "",
             s.bestDay ? `Your biggest reading day is <strong>${s.bestDay}</strong>` : "",
             s.avgMin ? `A typical session runs <strong>${s.avgMin} min</strong>` : "",
             s.audioPct ? `<strong>${s.audioPct}%</strong> of your pages come from audiobooks` : "",
         ]));
     if (t)
-        cards.push(insightCard("🧬", "Your book DNA", [
+        cards.push(insightCard("dna-2", "Your book DNA", [
             t.topGenres.length ? `You gravitate toward <strong>${t.topGenres.map(esc).join(", ")}</strong>` : "",
             t.bestAuthor ? `Your highest-rated author is <strong>${esc(t.bestAuthor)}</strong> (${t.bestAvg.toFixed(1)}★ avg)` : "",
             t.avgLen ? `You usually finish <strong>~${num(t.avgLen)}-page</strong> books` : "",
             t.longest ? `Your longest finish: <strong>${esc(t.longest.title)}</strong> · ${num(t.longest.totalPages)}p` : "",
         ]));
     if (nudges.length)
-        cards.push(`<div class="insight-card coach"><div class="insight-emoji">🌱</div><div><h4>A gentle nudge</h4>${nudges.map((n) => `<p>${n}</p>`).join("")}</div></div>`);
+        cards.push(`<div class="insight-card coach"><div class="insight-emoji">${ico("seedling")}</div><div><h4>A gentle nudge</h4>${nudges.map((n) => `<p>${n}</p>`).join("")}</div></div>`);
     el.innerHTML = cards.length ? `<h3 class="insights-h">Your reading, understood</h3><div class="insights-grid">${cards.join("")}</div>` : "";
 }
 function coverHTML(book, cls) {
@@ -2421,13 +2487,16 @@ function coverHTML(book, cls) {
 // so delegation has to catch it on the way down.
 //   tile — coverHTML's coverless title tile: same classes, title from data-title
 //   ph   — the add/edit form preview's "No cover" (replaces the whole box)
-//   cand — an Auto-fetch candidate's 📕
-//   rec  — a community recommendation's 📖 placeholder, as recCardHTML draws it with no URL
+//   cand — an Auto-fetch candidate's book icon
+//   rec  — a community recommendation's book icon, as recCardHTML draws it with no URL
 // Text goes in through textContent, so a title is never parsed as markup.
-function fallbackEl(tag, cls, text) {
+function fallbackEl(tag, cls, text, icon) {
     const el = document.createElement(tag);
     el.className = cls;
-    el.textContent = text;
+    if (icon)
+        el.innerHTML = ico(icon);
+    else
+        el.textContent = text;
     return el;
 }
 function swapBrokenImage(img) {
@@ -2437,9 +2506,9 @@ function swapBrokenImage(img) {
     else if (kind === "ph")
         img.parentElement?.replaceChildren(fallbackEl("span", "cover-ph", "No cover"));
     else if (kind === "cand")
-        img.replaceWith(fallbackEl("span", "cand-noimg", "📕"));
+        img.replaceWith(fallbackEl("span", "cand-noimg", "", "book-2"));
     else if (kind === "rec")
-        img.replaceWith(fallbackEl("div", "rec-cover rec-cover-ph", "📖"));
+        img.replaceWith(fallbackEl("div", "rec-cover rec-cover-ph", "", "book"));
 }
 document.addEventListener("error", (e) => {
     if (e.target instanceof HTMLImageElement && e.target.dataset.fallback)
@@ -2465,7 +2534,7 @@ function lentBadgeHTML(b) {
         return "";
     const days = b.lentAt ? Math.floor((Date.now() - new Date(b.lentAt).getTime()) / DAY) : 0;
     const long = days >= 45; // gentle nudge once it's been out ~6 weeks
-    return `<span class="lent-badge${long ? " overdue" : ""}" title="Lent out${b.lentAt ? " " + fmtDate(b.lentAt) : ""}${long ? " — maybe ask for it back?" : ""}">📤 ${esc(b.lentTo)}${days > 0 ? " · " + days + "d" : ""}</span>`;
+    return `<span class="lent-badge${long ? " overdue" : ""}" title="Lent out${b.lentAt ? " " + fmtDate(b.lentAt) : ""}${long ? " — maybe ask for it back?" : ""}">${ico("book-upload")} ${esc(b.lentTo)}${days > 0 ? " · " + days + "d" : ""}</span>`;
 }
 function loanBadgeHTML(b) {
     if (!b.loanDue)
@@ -2476,29 +2545,246 @@ function loanBadgeHTML(b) {
     const days = dayspan(startOfDay(new Date()), due);
     const cls = days < 0 ? " overdue" : days <= 5 ? " soon" : "";
     const label = days < 0 ? `overdue by ${Math.abs(days)}d` : days === 0 ? "due back today" : days <= 14 ? `due back in ${days}d` : `due ${fmtDate(new Date(due).toISOString())}`;
-    return `<span class="loan-badge${cls}" title="Borrowed copy — due back ${fmtDate(new Date(due).toISOString())}">📅 ${label}</span>`;
+    return `<span class="loan-badge${cls}" title="Borrowed copy — due back ${fmtDate(new Date(due).toISOString())}">${ico("calendar")} ${label}</span>`;
 }
 function tbrAgeHTML(b) {
     const months = Math.floor((Date.now() - new Date(b.addedAt).getTime()) / (DAY * 30.44));
     if (!(months >= 6))
         return "";
-    return `<span class="tbr-badge" title="On your list since ${fmtDate(b.addedAt)}">🕰 ${months} months on your list</span>`;
+    return `<span class="tbr-badge" title="On your list since ${fmtDate(b.addedAt)}">${ico("clock")} ${months} months on your list</span>`;
 }
-function ownFlag(b) { return b.owned ? `<span class="own-flag" title="On your home shelf">🏠</span>` : ""; }
+function ownFlag(b) { return b.owned ? `<span class="own-flag" title="On your home shelf">${ico("home")}</span>` : ""; }
+// A bookmark the logged pages have since passed. It used to sit next to the
+// progress bar as a second, older "you are here". (Audiobooks log minutes, which
+// don't compare with a page.)
+function bookmarkPassed(b) {
+    if (!b.bookmark || !b.bookmark.page || b.format === "audio" || b.bookmark.page >= currentPages(b))
+        return false;
+    const last = currentLogs(b).reduce((m, l) => Math.max(m, new Date(l.date).getTime() || 0), 0);
+    return last > (b.bookmark.date ? new Date(b.bookmark.date).getTime() : 0);
+}
 function bookmarkHTML(b) {
-    if (!b.bookmark)
+    if (!b.bookmark || bookmarkPassed(b))
         return "";
-    return `<p class="bookmark-line" title="Bookmark saved ${fmtDate(b.bookmark.date)}">🔖 ${b.bookmark.page ? "p." + b.bookmark.page : "Where I left off"}${b.bookmark.note ? " — “" + esc(b.bookmark.note) + "”" : ""}</p>`;
+    return `<p class="bookmark-line" title="Bookmark saved ${fmtDate(b.bookmark.date)}">${ico("bookmark")} ${b.bookmark.page ? "p." + b.bookmark.page : "Where I left off"}${b.bookmark.note ? " — “" + esc(b.bookmark.note) + "”" : ""}</p>`;
+}
+// ---- One main button, the rest behind ⋯ --------------------------------------
+// Seven equal buttons on a card hid the one people came for. A card shows what
+// you'd do next with that book; everything else is one tap away in a menu.
+const ACTIONS = {
+    log: ["plus", "Log pages"], bookmark: ["bookmark", "Bookmark"], finish: ["circle-check", "Finish"], dnf: ["book-off", "Stop reading it"], "stop-reread": ["book-off", "Stop re-reading"],
+    start: ["player-play", "Start reading"], reread: ["repeat", "Read again"], rate: ["star", "Rate"], detail: ["notebook", "Progress and notes"], edit: ["pencil", "Edit details"],
+    "toggle-owned": ["home", "I own this"], lend: ["book-upload", "Lend out"], recommend: ["speakerphone", "Recommend"], spine: ["camera", "Spine photo"],
+    "share-card": ["photo", "Share card"], "export-md": ["download", "Save journal as a file"], delete: ["trash", "Remove book"],
+};
+function actionLabel(act, b) {
+    if (act === "toggle-owned" && b.owned)
+        return ["home", "I don't own this any more"];
+    if (act === "lend" && b.lentTo)
+        return ["book-download", "Got it back from " + b.lentTo];
+    if (act === "rate" && b.rating)
+        return ["star", "Change rating"];
+    if (act === "start" && b.status === "dnf")
+        return ["player-play", "Pick it up again"];
+    return ACTIONS[act];
+}
+function actionHTML(act, b) { const [icon, text] = actionLabel(act, b); return ico(icon) + " " + esc(text); }
+/** What a book offers, in the order it matters. `page` = its own page, which
+ * shows the first few as buttons and has the keepsakes the cards leave out. */
+function bookActions(b, page) {
+    const keep = ["lend", "spine", "share-card", "export-md"];
+    const stop = isRereading(b) ? "stop-reread" : "dnf";
+    if (page) {
+        if (b.status === "reading")
+            return { shown: ["log", "bookmark", "finish"], more: ["edit", "toggle-owned", ...keep, stop, "delete"] };
+        if (b.status === "want")
+            return { shown: ["start", "toggle-owned", "edit"], more: [...keep, "delete"] };
+        if (b.status === "dnf")
+            return { shown: ["start", "toggle-owned", "edit"], more: ["rate", ...keep, "delete"] };
+        return { shown: ["reread", "rate", "recommend"], more: ["edit", "toggle-owned", ...keep, "delete"] };
+    }
+    if (b.status === "reading")
+        return { shown: ["log"], more: ["bookmark", "finish", "detail", "edit", stop, "delete"] };
+    if (b.status === "want")
+        return { shown: ["start"], more: ["detail", "toggle-owned", "edit", "delete"] };
+    if (b.status === "dnf")
+        return { shown: ["detail"], more: ["start", "rate", "edit", "delete"] };
+    return b.rating ? { shown: ["detail"], more: ["reread", "rate", "edit", "delete"] } : { shown: ["rate"], more: ["detail", "reread", "edit", "delete"] };
+}
+function cardActionsHTML(b) {
+    const { shown } = bookActions(b, false);
+    return `<div class="card-actions">
+            ${shown.map((a) => `<button class="mini${a === "detail" ? "" : " act-main"}" data-action="${a}" data-id="${b.id}">${a === "detail" ? "Details" : actionHTML(a, b)}</button>`).join("")}
+            <button class="mini act-more" data-action="more" data-id="${b.id}" aria-haspopup="dialog" aria-label="More for ${esc(b.title)}" title="More">${ico("dots")}</button>
+          </div>`;
+}
+function openActionsMenu(b, page) {
+    $("#actions-title").textContent = b.title;
+    $("#actions-list").innerHTML = bookActions(b, page).more.map((a) => `<button type="button" class="sheet-item${a === "delete" ? " danger" : ""}" data-sheet-action="${a}" data-id="${b.id}">${actionHTML(a, b)}</button>`).join("");
+    showModal("actions-modal");
+    setTimeout(() => $("#actions-list").querySelector("button")?.focus(), 50);
+}
+// Put a few of a book's fields back, on whatever copy of it is live by then: a
+// sync may have replaced the object, and pages logged since must survive.
+function undoFields(b, keys) {
+    const was = JSON.parse(JSON.stringify(keys.map((k) => b[k] === undefined ? null : b[k])));
+    return () => {
+        const live = state.books.find((x) => x.id === b.id);
+        if (!live)
+            return;
+        keys.forEach((k, i) => { live[k] = was[i]; });
+        commit();
+    };
+}
+function startReading(b) {
+    const undo = undoFields(b, ["status", "startedAt"]);
+    b.status = "reading";
+    b.startedAt = new Date().toISOString();
+    commit();
+    toastAction("book", "Started reading", b.title, "Undo", undo);
+}
+function startReread(b) {
+    const undo = undoFields(b, ["status", "startedAt", "finishHistory", "bookmark"]);
+    // The finish so far has to be on record before its slot is needed again. The
+    // edit form corrects finishedAt without touching the history, so that wins.
+    const history = b.finishHistory = b.finishHistory || [];
+    if (!history.length)
+        history.push({ date: b.finishedAt, rating: b.rating || null });
+    else if (b.finishedAt)
+        history[history.length - 1].date = b.finishedAt;
+    b.status = "reading";
+    b.startedAt = new Date(Math.max(Date.now(), lastFinishTime(b) + 1)).toISOString();
+    b.bookmark = null;
+    commit();
+    toastAction("repeat", "Reading it again", "Log pages as you go. It still counts as read.", "Undo", undo);
+}
+function stopReread(b) {
+    const undo = undoFields(b, ["status", "startedAt", "bookmark"]);
+    b.status = "finished";
+    b.startedAt = null;
+    b.bookmark = null;
+    commit();
+    toastAction("books", "Back with your finished books", b.title, "Undo", undo);
+}
+function removeBook(b) {
+    if (!confirm(`Remove “${b.title}” from your bookshelf? This can't be undone.`))
+        return;
+    state.books = state.books.filter((x) => x.id !== b.id);
+    if (activeView === "book" && currentDetailId === b.id) {
+        currentDetailId = null;
+        goBackFromBook();
+    }
+    commit();
+    toast("trash", "Removed", b.title);
+}
+/** Every button that acts on one book: cards, the book page and the ⋯ menu. */
+function bookAction(act, book) {
+    if (act === "log")
+        openLogModal(book);
+    else if (act === "detail")
+        openBookPage(book);
+    else if (act === "more")
+        openActionsMenu(book, activeView === "book");
+    else if (act === "finish")
+        openFinishModal(book);
+    else if (act === "edit")
+        openBookModal({ book });
+    else if (act === "rate")
+        rateBook(book);
+    else if (act === "start")
+        startReading(book);
+    else if (act === "reread")
+        startReread(book);
+    else if (act === "stop-reread")
+        stopReread(book);
+    else if (act === "bookmark")
+        openBookmarkModal(book);
+    else if (act === "dnf")
+        openDnfModal(book);
+    else if (act === "recommend")
+        openRecommendModal({ title: book.title, author: book.author, category: (book.tags || [])[0] || "", isbn: book.isbn, cover: book.coverUrl });
+    else if (act === "toggle-owned") {
+        book.owned = !book.owned;
+        commit();
+        toast("home", book.owned ? "Added to your home shelf" : "Removed from your home shelf", book.title);
+    }
+    else if (act === "lend") {
+        if (!book.lentTo) {
+            openLendModal(book);
+            return;
+        }
+        const who = book.lentTo;
+        book.lentTo = "";
+        book.lentAt = null;
+        commit();
+        toast("arrow-back-up", "Welcome back!", `“${book.title}” returned from ${who}`);
+    }
+    else if (act === "spine")
+        openSpineModal(book);
+    else if (act === "share-card")
+        shareBookCard(book);
+    else if (act === "export-md") {
+        downloadText(slugify(book.title) + "-journal.md", bookMarkdown(book));
+        toast("download", "Journal exported", book.title + " as Markdown");
+    }
+    else if (act === "delete")
+        removeBook(book);
+    else
+        return false;
+    return true;
+}
+function logAction(act, book, logId) {
+    const lg = book.logs.find((x) => x.id === logId);
+    if (!lg)
+        return;
+    if (act === "edit-log")
+        openLogModal(book, lg);
+    else if (act === "del-log" && confirm(`Delete this log of ${num(lg.pages)} pages?`)) {
+        book.logs = book.logs.filter((x) => x.id !== lg.id);
+        commit();
+        toast("trash", "Log removed", book.title);
+    }
+}
+// Quotes, journal entries, characters and words: gone in one tap, back in one.
+const NOTE_LISTS = {
+    "del-quote": { list: "quotes", id: "quote", label: "Quote deleted" },
+    "del-journal": { list: "journal", id: "journal", label: "Journal entry deleted" },
+    "del-char": { list: "characters", id: "char", label: "Character deleted" },
+    "del-vocab": { list: "vocab", id: "vocab", label: "Word deleted" },
+};
+function deleteNote(act, book, noteId) {
+    const { list, label } = NOTE_LISTS[act];
+    const items = (book[list] || []);
+    const at = items.findIndex((x) => x.id === noteId);
+    if (at < 0)
+        return;
+    const [gone] = items.splice(at, 1);
+    commit();
+    refreshDetail(true);
+    toastAction("trash", label, book.title, "Undo", () => {
+        const live = state.books.find((x) => x.id === book.id);
+        if (!live)
+            return;
+        const now = (live[list] || []);
+        if (now.some((x) => x.id === gone.id))
+            return;
+        now.splice(Math.min(at, now.length), 0, gone);
+        live[list] = now;
+        commit();
+        refreshDetail(true);
+    });
 }
 function renderReading() {
     renderWrappedBanner();
     const all = state.books.filter((b) => b.status === "reading");
+    // Nobody searches four books; on a phone the box only pushes them down.
+    $("#view-reading").classList.toggle("few-books", all.length < 6 && !readingQuery);
     const list = all.filter((b) => bookMatches(b, readingQuery)).sort((a, b) => new Date(b.addedAt).getTime() - new Date(a.addedAt).getTime());
     const empty = $("#reading-empty");
     empty.hidden = list.length > 0;
     empty.textContent = all.length === 0 ? "You're not reading anything yet. Add a book to start logging your pages." : "No books match your search.";
     $("#reading-list").innerHTML = list.map((b) => {
-        const read = pagesRead(b);
+        const read = currentPages(b);
         const pct = b.totalPages ? Math.min(100, Math.round((read / b.totalPages) * 100)) : 0;
         const est = estimateFinish(b);
         return `<article class="book-card" data-id="${b.id}">
@@ -2507,18 +2793,10 @@ function renderReading() {
           <h3 class="book-title">${fmtIcon(b)}${esc(b.title)}${ownFlag(b)}</h3>
           <p class="book-author">${esc(b.author) || "Unknown author"}${seriesLabel(b)} ${lentBadgeHTML(b)}${loanBadgeHTML(b)}</p>
           <div class="progress"><span style="width:${pct}%"></span></div>
-          <p class="progress-label">${num(read)}${b.totalPages ? " / " + num(b.totalPages) : ""} ${unitLabel(b)}${b.totalPages ? " · " + pct + "%" : ""}${est ? ` · <span class="eta">≈ done ${fmtDate(est.date.toISOString())}</span>` : ""}</p>
+          <p class="progress-label">${isRereading(b) ? ico("repeat") + " Read " + ((b.readCount || 1) + 1) + " · " : ""}${num(read)}${b.totalPages ? " / " + num(b.totalPages) : ""} ${unitLabel(b)}${b.totalPages ? " · " + pct + "%" : ""}${est ? ` · <span class="eta">≈ done ${fmtDate(est.date.toISOString())}</span>` : ""}</p>
           ${bookmarkHTML(b)}
           ${chipsHTML(b, true)}
-          <div class="card-actions">
-            <button class="mini" data-action="log" data-id="${b.id}">＋ Log</button>
-            <button class="mini" data-action="bookmark" data-id="${b.id}" title="Where did you leave off?">🔖</button>
-            <button class="mini" data-action="detail" data-id="${b.id}">📈 Progress</button>
-            <button class="mini" data-action="finish" data-id="${b.id}">✓ Finish</button>
-            <button class="mini" data-action="dnf" data-id="${b.id}">✕ DNF</button>
-            <button class="mini" data-action="edit" data-id="${b.id}">✎ Edit</button>
-            <button class="mini danger" data-action="delete" data-id="${b.id}">🗑</button>
-          </div>
+          ${cardActionsHTML(b)}
           ${b.review ? `<details class="review"><summary>My notes</summary><p class="review-text">${esc(b.review)}</p></details>` : ""}
         </div>
       </article>`;
@@ -2533,7 +2811,7 @@ function authorKey(name) {
 // Taste weights: loved = +2 … hated = -2; an unrated finish is a mild +.
 function tasteOf(b) { return b.rating ? Number(b.rating) - 3 : 0.5; }
 function readerTaste(src) {
-    const finished = src.filter((b) => b.status === "finished");
+    const finished = src.filter(hasFinished);
     const dnf = src.filter((b) => b.status === "dnf");
     const genre = {};
     const author = {};
@@ -2644,28 +2922,12 @@ function readNextPicks(books) {
     picks.sort((a, b) => b.score - a.score);
     return picks.filter((p) => p.score > 0.5).slice(0, 3);
 }
-function renderReadNext() {
-    const box = $("#read-next");
-    if (!box)
-        return;
-    const picks = readNextPicks();
-    if (!picks.length) {
-        box.innerHTML = "";
-        return;
-    }
-    box.innerHTML = `<div class="read-next">
-      <h3 class="rn-title">✨ Read next? <span class="muted rn-sub">picked from your list, just for you — nothing leaves this device</span></h3>
-      <div class="sugg-row">${picks.map(({ book: b, why }) => `
-        <article class="sugg-card" data-id="${b.id}">
-          <div class="sugg-stage">${coverHTML(b)}</div>
-          <div class="sugg-body">
-            <button type="button" class="sugg-title sugg-open" data-action="detail" data-id="${b.id}">${esc(b.title)}</button>
-            <span class="sugg-author">${esc(b.author) || "Unknown author"}</span>
-            ${suggReasonsHTML(why)}
-            <button class="sugg-cta" data-action="start" data-id="${b.id}">▶ Start reading</button>
-          </div>
-        </article>`).join("")}</div>
-    </div>`;
+// The picks are books on this very list, so they're pointed out where they stand
+// rather than repeated in a box above it. Reasons the card already shows (its age
+// on the list, the stars hoped for) aren't said twice.
+function nextHintHTML(why) {
+    const reason = why.filter((w) => !/months on your list|^you had high hopes/.test(w)).sort((x, y) => reasonRank(x) - reasonRank(y))[0];
+    return `<p class="next-hint">${ico("sparkles")} Good next read${reason ? ": " + esc(reason) : ""}</p>`;
 }
 // The strongest reason leads as a sentence; up to two more follow as a quiet
 // line. Picks build their reasons in scoring order, not in order of how
@@ -2897,6 +3159,22 @@ async function refreshDiscover(queries) {
     if (activeView === "want")
         renderDiscover();
 }
+const DISCOVER_OPEN_KEY = "enkelas-bookshelf-discover-open";
+function discoverOpen() { try {
+    return localStorage.getItem(DISCOVER_OPEN_KEY) === "1";
+}
+catch (e) {
+    return false;
+} }
+function toggleDiscover(btn) {
+    const open = !discoverOpen();
+    try {
+        localStorage.setItem(DISCOVER_OPEN_KEY, open ? "1" : "0");
+    }
+    catch (e) { /* ignore */ }
+    btn.setAttribute("aria-expanded", String(open));
+    btn.closest(".discover").classList.toggle("open", open);
+}
 function renderDiscover() {
     const box = $("#discover");
     if (!box)
@@ -2911,12 +3189,15 @@ function renderDiscover() {
     const cache = loadDiscoverCache();
     const pool = queries.map((q) => ({ query: q, docs: (cache[discoverQueryKey(q)] || { docs: [] }).docs }));
     const picks = lastDiscoverPicks = discoverPicks(state.books, pool, loadDiscoverDismissed());
-    const head = `<h3 class="rn-title">🔭 You might also like <span class="muted rn-sub">not on your list yet — found on Open Library from the books you've finished</span></h3>`;
+    // Folded to one line on a phone, so the reader's own list comes first there.
+    const open = discoverOpen(), title = ico("compass") + " You might also like";
+    const head = `<h3 class="rn-title"><span class="rn-static">${title}</span><button type="button" class="rn-toggle" data-discover-toggle aria-expanded="${open}"><span>${title}</span><span class="rn-chev">${ico("chevron-down")}</span></button> <span class="muted rn-sub">not on your list yet — found on Open Library from the books you've finished</span></h3>`;
+    const cls = "discover" + (open ? " open" : "");
     if (!picks.length) {
-        box.innerHTML = discoverBusy ? `<div class="read-next discover">${head}<p class="muted sugg-loading">Looking through the catalogue…</p></div>` : "";
+        box.innerHTML = discoverBusy ? `<div class="${cls}">${head}<p class="muted sugg-loading">Looking through the catalogue…</p></div>` : "";
         return;
     }
-    box.innerHTML = `<div class="read-next discover">${head}
+    box.innerHTML = `<div class="${cls}">${head}
       <div class="sugg-row">${picks.map(({ doc: d, key, why }) => {
         const title = d.title || "";
         const author = (d.author_name || [])[0] || "";
@@ -2928,13 +3209,13 @@ function renderDiscover() {
         <article class="sugg-card sugg-ext">
           <div class="sugg-stage">
             ${cover}
-            <button class="sugg-hide" data-discover-hide="${esc(key)}" title="Not for me — don't suggest it again" aria-label="Not for me: ${esc(title)}">✕</button>
+            <button class="sugg-hide" data-discover-hide="${esc(key)}" title="Not for me — don't suggest it again" aria-label="Not for me: ${esc(title)}">${ico("x")}</button>
           </div>
           <div class="sugg-body">
             ${link}
             <span class="sugg-author">${esc(author) || "Unknown author"}${d.first_publish_year ? `<span class="sugg-year"> · ${d.first_publish_year}</span>` : ""}</span>
             ${suggReasonsHTML(why)}
-            <button class="sugg-cta" data-discover-add="${esc(key)}" aria-label="Add ${esc(title)} to Want to Read">＋ Want to read</button>
+            <button class="sugg-cta" data-discover-add="${esc(key)}" aria-label="Add ${esc(title)} to Want to Read">${ico("plus")} Want to read</button>
           </div>
         </article>`;
     }).join("")}</div>
@@ -2954,7 +3235,7 @@ function addDiscovered(key) {
             }] }).books[0];
     state.books.push(book);
     commit();
-    toast("📚", "Added to Want to Read", book.title);
+    toast("books", "Added to Want to Read", book.title);
 }
 // Remembers the book by name as well as by work id, so a duplicate listing of
 // the same book doesn't bring it straight back.
@@ -2970,8 +3251,11 @@ function dismissDiscovered(key) {
     renderDiscover();
 }
 function renderWant() {
-    renderReadNext();
     renderDiscover();
+    // Searching is looking for a book already on the list; suggestions above it
+    // push the answer off the screen.
+    $("#discover").hidden = !!wantQuery;
+    const next = new Map(readNextPicks().map((p) => [p.book.id, p.why]));
     const all = state.books.filter((b) => b.status === "want");
     const list = all.filter((b) => bookMatches(b, wantQuery)).sort((a, b) => new Date(b.addedAt).getTime() - new Date(a.addedAt).getTime());
     const empty = $("#want-empty");
@@ -2983,22 +3267,18 @@ function renderWant() {
         <div class="book-meta">
           <h3 class="book-title">${fmtIcon(b)}${esc(b.title)}${ownFlag(b)}</h3>
           <p class="book-author">${esc(b.author) || "Unknown author"}${seriesLabel(b)} ${tbrAgeHTML(b)}${lentBadgeHTML(b)}${loanBadgeHTML(b)}</p>
-          ${b.pickReason ? `<p class="pick-reason">💭 ${esc(b.pickReason)}</p>` : ""}
+          ${next.has(b.id) ? nextHintHTML(next.get(b.id)) : ""}
+          ${b.pickReason ? `<p class="pick-reason">${ico("bulb")} ${esc(b.pickReason)}</p>` : ""}
           ${b.expectation ? `<p class="pick-reason">Hoping for ${starsHTML(b.expectation)}</p>` : ""}
           ${chipsHTML(b, true)}
-          <div class="card-actions">
-            <button class="mini" data-action="start" data-id="${b.id}">▶ Start reading</button>
-            <button class="mini" data-action="detail" data-id="${b.id}">ℹ️ Details</button>
-            <button class="mini" data-action="edit" data-id="${b.id}">✎ Edit</button>
-            <button class="mini danger" data-action="delete" data-id="${b.id}">🗑</button>
-          </div>
+          ${cardActionsHTML(b)}
         </div>
       </article>`).join("");
 }
 function libDate(b) {
     if (b.status === "dnf")
         return `<span class="dnf-badge" title="${b.dnfReason ? esc(b.dnfReason) : "Did not finish"}">Did not finish${b.dnfReason ? " · " + esc(b.dnfReason.length > 40 ? b.dnfReason.slice(0, 38) + "…" : b.dnfReason) : ""}</span>`;
-    return `Finished${b.finishedAt ? " " + fmtDate(b.finishedAt) : ""}${b.readCount > 1 ? " · " + b.readCount + "× read" : ""} · ${num(pagesRead(b) || b.totalPages)}${unitShort(b)}${b.loanDue ? " " + loanBadgeHTML(b) : ""}`;
+    return `Finished${b.finishedAt ? " " + fmtDate(b.finishedAt) : ""}${b.readCount > 1 ? " · " + b.readCount + "× read" : ""} · ${num(currentPages(b) || b.totalPages)}${unitShort(b)}${b.loanDue ? " " + loanBadgeHTML(b) : ""}`;
 }
 function renderLibrary() {
     const tagSel = $("#library-tag"), tags = allTags();
@@ -3009,11 +3289,13 @@ function renderLibrary() {
     const colSel = $("#library-collection"), cols = allCollections();
     if (libraryCollection && !cols.some((t) => t.toLowerCase() === libraryCollection.toLowerCase()))
         libraryCollection = "";
-    colSel.innerHTML = `<option value="">All shelves</option>` + cols.map((t) => `<option value="${esc(t)}">📁 ${esc(t)}</option>`).join("");
+    colSel.innerHTML = `<option value="">All shelves</option>` + cols.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join("");
     colSel.value = libraryCollection;
     $$("#library-view-toggle button").forEach((btn) => btn.classList.toggle("active", btn.dataset.libview === libraryView));
     $("#library-format").value = libraryFormat;
     $("#library-rating").value = libraryRating ? String(libraryRating) : "";
+    const active = [libraryTag, libraryCollection, libraryFormat, libraryRating].filter(Boolean).length;
+    setLabel($("#library-filter-btn"), "filter", active ? `Filters (${active})` : "Filters");
     const done = libraryBooks();
     let list = done
         .filter((b) => bookMatches(b, libraryQuery))
@@ -3060,12 +3342,7 @@ function libraryCardHTML(b) {
       ${starsHTML(b.rating)}
       <p class="lib-date">${libDate(b)}</p>
       ${chipsHTML(b, true)}
-      <div class="card-actions">
-        <button class="mini" data-action="detail" data-id="${b.id}">📈 Progress</button>
-        <button class="mini" data-action="rate" data-id="${b.id}">★ Rate</button>
-        <button class="mini" data-action="edit" data-id="${b.id}">✎ Edit</button>
-        <button class="mini danger" data-action="delete" data-id="${b.id}">🗑</button>
-      </div>
+      ${cardActionsHTML(b)}
       ${b.review ? `<details class="review"><summary>My review</summary><p class="review-text">${esc(b.review)}</p></details>` : ""}
     </article>`;
 }
@@ -3085,7 +3362,7 @@ function shelfHTML(list) {
         <button class="spine${lean}" data-action="detail" data-id="${b.id}" style="--hue:${hue}; height:${h}px; width:${w}px" title="${esc(b.title)} — ${esc(b.author)}"><span class="spine-title">${esc(b.title)}</span></button>
       </div>`;
     }).join("");
-    return `<p class="shelf-hint muted">🖐 Drag books to arrange your shelf however you like — your order is saved.</p><div class="bookshelf">${slots}</div>`;
+    return `<p class="shelf-hint muted">${ico("hand-move")} Drag books to arrange your shelf however you like — your order is saved.</p><div class="bookshelf">${slots}</div>`;
 }
 /** Called after a view containing a shelf has been written to the DOM. */
 function paintShelfPhotos(root) {
@@ -3239,12 +3516,12 @@ function seriesHTML() {
     const names = Object.keys(groups).sort((a, b) => a.localeCompare(b));
     if (!names.length)
         return `<p class="empty">No series yet — set “Series” on a book and your progress will show up here.</p>`;
-    const STATUS_ICON = { finished: "✅", reading: "📖", want: "⏳", dnf: "🚧" };
+    const STATUS_ICON = { finished: "circle-check", reading: "book", want: "circle-dashed", dnf: "book-off" };
     return `<div class="series-view">` + names.map((name) => {
         const books = groups[name].slice().sort((a, b) => (a.seriesNumber || 999) - (b.seriesNumber || 999) || a.title.localeCompare(b.title));
-        const read = books.filter((b) => b.status === "finished").length;
+        const read = books.filter(hasFinished).length;
         const owned = books.filter((b) => b.owned).length;
-        const next = books.find((b) => b.status !== "finished" && b.status !== "dnf");
+        const next = books.find((b) => !hasFinished(b) && b.status !== "dnf");
         const pct = Math.round((read / books.length) * 100);
         // Gaps in the numbering you hold, e.g. you have #1, #2, #4 → #3 is missing.
         const nums = books.map((b) => b.seriesNumber).filter((n) => n != null && Number.isInteger(n)).sort((a, b) => a - b);
@@ -3258,11 +3535,11 @@ function seriesHTML() {
         return `<div class="series-group">
         <h3 class="series-head">${esc(name)} <span class="muted">· ${read} of ${books.length} read${owned ? " · " + owned + " owned" : ""}</span></h3>
         <div class="progress series-progress"><span style="width:${pct}%"></span></div>
-        ${next ? `<p class="series-next">👉 Next up: ${next.seriesNumber ? "#" + next.seriesNumber + " · " : ""}${esc(next.title)}${next.owned ? " 🏠" : ` <span class="series-flag">· you don't own this yet</span>`}</p>` : `<p class="series-next done">🎉 Series complete!</p>`}
-        ${missing.length ? `<p class="series-flag">🧩 Missing from your shelf: ${missing.map((n) => "#" + n).join(", ")}</p>` : ""}
-        ${gapWarn ? `<p class="series-flag">⚠️ You own #${gapWarn.seriesNumber} but haven't read #${gapWarn.seriesNumber - 1} yet.</p>` : ""}
+        ${next ? `<p class="series-next">${ico("arrow-right")} Next up: ${next.seriesNumber ? "#" + next.seriesNumber + " · " : ""}${esc(next.title)}${next.owned ? " " + ico("home") : ` <span class="series-flag">· you don't own this yet</span>`}</p>` : `<p class="series-next done">${ico("confetti")} Series complete!</p>`}
+        ${missing.length ? `<p class="series-flag">${ico("puzzle")} Missing from your shelf: ${missing.map((n) => "#" + n).join(", ")}</p>` : ""}
+        ${gapWarn ? `<p class="series-flag">${ico("alert-triangle")} You own #${gapWarn.seriesNumber} but haven't read #${gapWarn.seriesNumber - 1} yet.</p>` : ""}
         <div class="author-books">${books.map((b) => `
-          <button class="author-book" data-action="detail" data-id="${b.id}">${coverHTML(b)}<span class="ab-title">${STATUS_ICON[b.status] || ""} ${b.seriesNumber ? "#" + b.seriesNumber + " · " : ""}${esc(b.title)}${b.owned ? " 🏠" : ""}</span></button>`).join("")}</div>
+          <button class="author-book" data-action="detail" data-id="${b.id}">${coverHTML(b)}<span class="ab-title">${ico(STATUS_ICON[b.status])} ${b.seriesNumber ? "#" + b.seriesNumber + " · " : ""}${esc(b.title)}${b.owned ? " " + ico("home") : ""}</span></button>`).join("")}</div>
       </div>`;
     }).join("") + `</div>`;
 }
@@ -3284,7 +3561,7 @@ function badgeHTML(b) {
         ? "" : `<div class="b-prog">${num(b.value)} / ${num(b.target)}</div>`;
     return `
       <div class="badge ${b.unlocked ? "unlocked" : "locked"}">
-        <div class="emoji">${b.emoji}</div><div class="b-title">${esc(b.title)}</div>
+        <div class="emoji">${ico(b.icon)}</div><div class="b-title">${esc(b.title)}</div>
         <div class="b-desc">${esc(b.desc)}</div>${prog}
       </div>`;
 }
@@ -3315,7 +3592,7 @@ function renderAchievements() {
         const extra = totals[g.id] ? " · " + totals[g.id] : "";
         return `
       <div class="ach-group">
-        <h3>${g.emoji} ${esc(g.label)} <span class="muted">· ${done} / ${mine.length}${esc(extra)}</span></h3>
+        <h3>${ico(g.icon)} ${esc(g.label)} <span class="muted">· ${done} / ${mine.length}${esc(extra)}</span></h3>
         <div class="badge-grid">${mine.map(badgeHTML).join("")}</div>
       </div>`;
     }).join("");
@@ -3344,7 +3621,7 @@ function renderGoal() {
         $("#goal-daily").value = String(goal.dailyPages || "");
     const hint = $("#goal-hint");
     if (target && done >= target)
-        hint.textContent = `🎉 Goal smashed! ${done} books in ${goal.year}.`;
+        setLabel(hint, "confetti", `Goal smashed! ${done} books in ${goal.year}.`);
     else if (target)
         hint.textContent = `${target - done} to go in ${goal.year}.`;
     else
@@ -3362,11 +3639,11 @@ function renderGoalExtra() {
     let html = "";
     if (g.pagesTarget > 0) {
         const pr = pagesReadInYear(g.year);
-        html += metricHTML(`Pages in ${g.year}`, `${num(pr)} / ${num(g.pagesTarget)}`, pr / g.pagesTarget * 100, pr >= g.pagesTarget ? "🎉 Page goal reached!" : `${num(g.pagesTarget - pr)} pages to go`);
+        html += metricHTML(`Pages in ${g.year}`, `${num(pr)} / ${num(g.pagesTarget)}`, pr / g.pagesTarget * 100, pr >= g.pagesTarget ? ico("confetti") + " Page goal reached!" : `${num(g.pagesTarget - pr)} pages to go`);
     }
     if (g.dailyPages > 0) {
         const tp = pagesOnDay(startOfDay(new Date()));
-        html += metricHTML("Today's reading", `${num(tp)} / ${num(g.dailyPages)} pages`, tp / g.dailyPages * 100, tp >= g.dailyPages ? "✅ Daily goal done — nice!" : "Read a little more to hit today's goal.");
+        html += metricHTML("Today's reading", `${num(tp)} / ${num(g.dailyPages)} pages`, tp / g.dailyPages * 100, tp >= g.dailyPages ? ico("circle-check") + " Daily goal done — nice!" : "Read a little more to hit today's goal.");
     }
     if (isThisYear && g.target > 0) {
         const done = booksFinishedInYear(g.year);
@@ -3377,11 +3654,11 @@ function renderGoalExtra() {
         const rounded = Math.abs(Math.round(diff * 10) / 10);
         let pace;
         if (diff >= 0.1)
-            pace = `🟢 You're ${rounded} book${rounded === 1 ? "" : "s"} ahead of schedule.`;
+            pace = `${ico("trending-up")} You're ${rounded} book${rounded === 1 ? "" : "s"} ahead of schedule.`;
         else if (diff <= -0.1)
-            pace = `🟠 You're ${rounded} book${rounded === 1 ? "" : "s"} behind schedule.`;
+            pace = `${ico("trending-down")} You're ${rounded} book${rounded === 1 ? "" : "s"} behind schedule.`;
         else
-            pace = `🎯 Right on pace.`;
+            pace = `${ico("target")} Right on pace.`;
         html += `<div class="goal-metric pacing">${pace}</div>`;
     }
     $("#goal-extra").innerHTML = html;
@@ -3391,7 +3668,7 @@ function renderChallenges() {
     $("#challenge-count").textContent = "· " + ch.filter((c) => c.unlocked).length + " / " + ch.length + " done";
     $("#challenges").innerHTML = ch.map((c) => `
       <div class="badge ${c.unlocked ? "unlocked" : "locked"}">
-        <div class="emoji">${c.emoji}</div><div class="b-title">${esc(c.title)}</div>
+        <div class="emoji">${ico(c.icon)}</div><div class="b-title">${esc(c.title)}</div>
         <div class="b-desc">${esc(c.desc)}</div>${c.unlocked ? "" : `<div class="b-prog">${num(c.value)} / ${num(c.target)}</div>`}
       </div>`).join("");
 }
@@ -3400,7 +3677,7 @@ function renderChallenges() {
 // ---------------------------------------------------------------------------
 function renderStatsView() {
     const wy = wrappedDefaultYear();
-    $("#btn-wrapped").textContent = booksFinishedInYear(wy) > 0 || pagesReadInYear(wy) > 0 ? "✨ " + wy + " Wrapped" : "✨ Wrapped";
+    setLabel($("#btn-wrapped"), "sparkles", booksFinishedInYear(wy) > 0 || pagesReadInYear(wy) > 0 ? wy + " Wrapped" : "Wrapped");
     const logs = [];
     state.books.forEach((b) => b.logs.forEach((l) => { const d = new Date(l.date); if (!isNaN(d.getTime()))
         logs.push({ d, pages: Number(l.pages) || 0 }); }));
@@ -3412,7 +3689,7 @@ function renderStatsView() {
     const tp = totalPagesRead();
     const best = Object.values(perDay).reduce((m, v) => Math.max(m, v), 0);
     $("#stat-cards").innerHTML = `
-      <div class="stat"><div class="num">${num(streak.current)}</div><div class="lbl">Current streak 🔥</div></div>
+      <div class="stat"><div class="num">${num(streak.current)}</div><div class="lbl">Current streak ${ico("flame")}</div></div>
       <div class="stat"><div class="num">${num(streak.longest)}</div><div class="lbl">Longest streak</div></div>
       <div class="stat"><div class="num">${num(daysRead)}</div><div class="lbl">Days read</div></div>
       <div class="stat"><div class="num">${num(daysRead ? Math.round(tp / daysRead) : 0)}</div><div class="lbl">Avg pages / day read</div></div>
@@ -3516,6 +3793,19 @@ function svgCalendar(perDay) {
 // and the page must still work without them (back button falls back).
 let bookReturnView = "reading", bookReturnScroll = 0;
 function histPushBook(id) {
+    // Opened from a dialog that is closing now: take over its entry, so Back goes
+    // to the list rather than through a dialog that's gone.
+    const st = histState();
+    if (st && st.layer && !layerOpen()) {
+        layerPushed = false;
+        try {
+            history.replaceState({ bookId: id, fromApp: true }, "", "#book/" + id);
+            return true;
+        }
+        catch (e) {
+            return false;
+        }
+    }
     try {
         history.pushState({ bookId: id, fromApp: true }, "", "#book/" + id);
         return true;
@@ -3537,146 +3827,140 @@ function histCleanHash() {
     }
     catch (e) { /* sandboxed */ }
 }
-function openBookPage(book, opts) {
-    opts = opts || {};
-    currentDetailId = book.id;
-    const read = pagesRead(book);
-    const pct = book.totalPages ? Math.min(100, Math.round((read / book.totalPages) * 100)) : 0;
-    const logs = book.logs.slice().sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-    const statusLabels = { want: "Want to read", reading: "Currently reading", finished: "Finished", dnf: "Did not finish" };
-    const dates = book.status === "finished" ? (book.finishedAt ? "Finished " + fmtDate(book.finishedAt) : "")
-        : book.status === "reading" ? (book.startedAt ? "Started " + fmtDate(book.startedAt) : "") : "";
-    const meta = [];
-    meta.push(`${FORMAT_ICON[book.format] || "📖"} ${statusLabels[book.status]}${book.rating ? " · " + starsHTML(book.rating) : ""}`);
+// The page's notes, one kind at a time. Five open forms stacked down the page
+// made it long and hid what was already written.
+const BOOK_TABS = [
+    { id: "journal", icon: "notebook", label: "Journal", count: (b) => (b.journal || []).length },
+    { id: "quotes", icon: "quote", label: "Quotes", count: (b) => (b.quotes || []).length },
+    { id: "people", icon: "users", label: "Characters", count: (b) => (b.characters || []).length },
+    { id: "words", icon: "abc", label: "Words", count: (b) => (b.vocab || []).length },
+    { id: "sessions", icon: "history", label: "Sessions", count: (b) => b.logs.length },
+];
+let bookTab = "journal";
+/** Where a book opens: the first kind of note it has, else the journal. */
+function firstBookTab(b) { return (BOOK_TABS.find((t) => t.id !== "sessions" && t.count(b) > 0) || BOOK_TABS[0]).id; }
+function showBookTab(id, focus = false) {
+    bookTab = id;
+    $$("#detail-body [role=tab]").forEach((t) => {
+        const on = t.dataset.booktab === id;
+        t.setAttribute("aria-selected", String(on));
+        t.tabIndex = on ? 0 : -1;
+        if (on && focus)
+            t.focus();
+    });
+    $$("#detail-body [role=tabpanel]").forEach((p) => (p.hidden = p.id !== "bt-" + id));
+    $$("#detail-body .composer textarea").forEach(growTextarea); // hidden ones have no height to measure
+}
+function growTextarea(t) {
+    t.style.height = "auto";
+    if (t.scrollHeight)
+        t.style.height = Math.min(t.scrollHeight, 220) + "px";
+}
+/** The line of facts under the book: only what's known, in reading order. */
+function bookFacts(book) {
+    const facts = [];
+    const fact = (icon, html) => facts.push(`<span>${ico(icon)} ${html}</span>`);
+    if (book.status === "reading" && book.startedAt)
+        fact("calendar", "Started " + fmtDate(book.startedAt));
     if (book.seriesName)
-        meta.push(`📚 ${esc(book.seriesName)}${book.seriesNumber ? " #" + book.seriesNumber : ""}`);
-    meta.push(`${num(read)}${book.totalPages ? " / " + num(book.totalPages) : ""} ${unitLabel(book)}${book.totalPages ? " · " + pct + "%" : ""}`);
+        fact("books", esc(book.seriesName) + (book.seriesNumber ? " #" + book.seriesNumber : ""));
+    if (book.format !== "physical")
+        fact(FORMAT_ICON[book.format], book.format === "audio" ? "Audiobook" : "E-book");
     if (book.publishedYear)
-        meta.push(`First published ${book.publishedYear}`);
-    if (dates)
-        meta.push(dates);
+        fact("clock", "First published " + book.publishedYear);
     if (book.readCount > 1)
-        meta.push(`Read ${book.readCount}×`);
+        fact("repeat", "Read " + book.readCount + "×");
+    if (book.owned)
+        fact("home", "On your home shelf");
+    if (book.lentTo)
+        fact("book-upload", "With " + esc(book.lentTo) + (book.lentAt ? " since " + fmtDate(book.lentAt) : ""));
+    if (book.loanDue)
+        facts.push(loanBadgeHTML(book));
     if (book.expectation && book.rating) {
         const diff = book.rating - book.expectation;
-        meta.push(`🔮 Expected ${starsHTML(book.expectation)} → got ${starsHTML(book.rating)} ${diff > 0 ? "— better than hoped!" : diff < 0 ? "— not quite what you hoped" : "— exactly as expected"}`);
+        fact("crystal-ball", `Hoped for ${starsHTML(book.expectation)} ${diff > 0 ? "and it was better" : diff < 0 ? "and it fell short" : "and got it"}`);
     }
-    else if (book.expectation) {
-        meta.push(`🔮 Hoping for ${starsHTML(book.expectation)}`);
-    }
-    if (book.owned)
-        meta.push(`🏠 On your home shelf`);
-    if (book.lentTo)
-        meta.push(`📤 With ${esc(book.lentTo)}${book.lentAt ? " since " + fmtDate(book.lentAt) : ""}`);
-    if (book.loanDue)
-        meta.push(loanBadgeHTML(book));
+    else if (book.expectation)
+        fact("crystal-ball", "Hoping for " + starsHTML(book.expectation));
     if (book.bookmark)
-        meta.push(`🔖 ${book.bookmark.page ? "p." + book.bookmark.page : "Bookmark"}${book.bookmark.note ? " — “" + esc(book.bookmark.note) + "”" : ""}`);
+        fact("bookmark", (bookmarkPassed(book) ? "Earlier bookmark: " : "") + (book.bookmark.page ? "p. " + book.bookmark.page : "Bookmark") + (book.bookmark.note ? " — “" + esc(book.bookmark.note) + "”" : ""));
+    const chips = chipsHTML(book, false);
+    return facts.length || chips ? `<div class="bp-facts">${facts.join("")}${chips}</div>` : "";
+}
+/** How far along, said once: words, number and bar together. */
+function bookProgress(book) {
+    const read = currentPages(book), total = book.totalPages;
+    const pct = total ? Math.min(100, Math.round((read / total) * 100)) : 0;
+    const audio = book.format === "audio";
+    if (book.status === "want")
+        return `<p class="bp-state">On your want to read list${total ? " · " + num(total) + " " + unitLabel(book) : ""}</p>`;
+    if (book.status === "finished")
+        return `<p class="bp-state">${book.rating ? starsHTML(book.rating) + " " : ""}${book.finishedAt ? "Finished " + fmtDate(book.finishedAt) : "Finished"}${total ? " · " + num(total) + " " + unitLabel(book) : ""}</p>`;
+    if (book.status === "dnf")
+        return `<p class="bp-state">Set aside${read ? " at " + (audio ? num(read) + " min" : "page " + num(read)) : ""}${total ? " of " + num(total) : ""}${book.rating ? " " + starsHTML(book.rating) : ""}</p>`;
+    const est = estimateFinish(book);
+    const left = est ? `About ${est.daysLeft} more day${est.daysLeft === 1 ? "" : "s"} at your pace` : total > read ? num(total - read) + " " + unitLabel(book) + " to go" : "";
+    return `<div class="bp-progress">
+        <p class="bp-pages"><span>${isRereading(book) ? ico("repeat") + " Reading it again · " : ""}${audio ? `${num(read)}${total ? " of " + num(total) : ""} min` : `Page ${num(read)}${total ? " of " + num(total) : ""}`}</span>${total ? `<strong>${pct}%</strong>` : ""}</p>
+        ${total ? `<div class="progress" role="img" aria-label="${pct}% read"><span style="width:${pct}%"></span></div>` : ""}
+        ${left ? `<p class="bp-left">${left}</p>` : ""}
+      </div>`;
+}
+function openBookPage(book, opts) {
+    opts = opts || {};
+    if (currentDetailId !== book.id)
+        bookTab = firstBookTab(book);
+    currentDetailId = book.id;
+    const logs = book.logs.slice().sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
     const quotes = book.quotes || [];
     const journal = (book.journal || []).slice().sort((a, b2) => new Date(b2.date).getTime() - new Date(a.date).getTime());
     const chars = book.characters || [];
     const vocab = book.vocab || [];
     const history = (book.finishHistory || []).filter((f) => f.date);
+    // A note is usually about the page you're on, so that's filled in already.
+    const here = book.status === "reading" && book.format !== "audio" && currentPages(book) ? String(currentPages(book)) : "";
+    const send = (label) => `<button type="submit" class="cp-send" aria-label="${label}" title="${label}">${ico("arrow-up")}</button>`;
+    const page = (id) => `<label class="cp-page"><span>Page</span><input type="number" id="${id}" value="${here}" min="0" max="100000" inputmode="numeric" /></label>`;
+    const bin = (act, key, id, label) => `<button class="icon-btn" data-detail-action="${act}" data-${key}="${id}" aria-label="${label}" title="${label}">${ico("trash")}</button>`;
+    const none = (text) => `<p class="bp-none">${text}</p>`;
+    const panels = {
+        journal: `<div class="bp-list">${journal.map((j) => `<div class="bp-note"><div><p class="bp-note-text">${esc(j.text)}</p><p class="bp-note-meta">${fmtDateTime(j.date)}${j.page ? " · p. " + j.page : ""}</p></div>${bin("del-journal", "journal", j.id, "Delete entry")}</div>`).join("") || none("Your diary for this book: thoughts, theories, feelings.")}</div>
+        <form id="journal-form" class="composer"><textarea id="j-text" rows="1" placeholder="What do you think so far?" aria-label="Journal entry"></textarea>${page("j-page")}${send("Add entry")}</form>`,
+        quotes: `<div class="bp-list">${quotes.map((q) => `<div class="bp-note"><div><p class="bp-note-text quote-text">“${esc(q.text)}”</p>${q.page ? `<p class="bp-note-meta">p. ${q.page}</p>` : ""}</div>${bin("del-quote", "quote", q.id, "Delete quote")}</div>`).join("") || none("Lines worth keeping go here.")}</div>
+        <form id="quote-form" class="composer"><textarea id="q-text" rows="1" placeholder="Add a line you love" aria-label="Quote"></textarea>${page("q-page")}${send("Add quote")}</form>`,
+        people: `<div class="bp-list">${chars.map((c) => `<div class="bp-note"><div><p class="bp-note-text"><strong>${esc(c.name)}</strong>${c.desc ? " " + esc(c.desc) : ""}</p></div>${bin("del-char", "char", c.id, "Delete character")}</div>`).join("") || none("Keep track of who's who. Handy for big casts and long series.")}</div>
+        <form id="char-form" class="composer"><input type="text" id="char-name" class="cp-short" placeholder="Name" aria-label="Character's name" required /><input type="text" id="char-desc" placeholder="Who are they?" aria-label="Who they are" />${send("Add character")}</form>`,
+        words: `<div class="bp-list">${vocab.map((v) => `<div class="bp-note"><div><p class="bp-note-text"><strong>${esc(v.word)}</strong>${v.def ? " " + esc(v.def) : ""}</p>${v.page ? `<p class="bp-note-meta">p. ${v.page}</p>` : ""}</div>${bin("del-vocab", "vocab", v.id, "Delete word")}</div>`).join("") || none("New words you met in this book, with what they mean.")}</div>
+        <form id="vocab-form" class="composer"><input type="text" id="vocab-word" class="cp-short" placeholder="Word" aria-label="Word" required /><input type="text" id="vocab-def" placeholder="What it means" aria-label="Meaning" />${page("vocab-page")}${send("Add word")}</form>`,
+        sessions: `${logs.length ? `<div class="progress-chart">${svgProgress(book)}</div>` : ""}
+        <div class="bp-list">${logs.map((l) => `<div class="bp-note"><div><p class="bp-note-text">${num(l.pages)} ${unitLabel(book)}${l.mood ? " " + l.mood : ""}${l.note ? ` <span class="muted">${esc(l.note.replace(/^📖 /u, ""))}</span>` : ""}</p><p class="bp-note-meta">${fmtDateTime(l.date)}${l.minutes ? " · " + l.minutes + " min" : ""}</p></div>
+          <button class="icon-btn" data-detail-action="edit-log" data-log="${l.id}" aria-label="Edit session" title="Edit session">${ico("pencil")}</button>${`<button class="icon-btn" data-detail-action="del-log" data-log="${l.id}" aria-label="Delete session" title="Delete session">${ico("trash")}</button>`}</div>`).join("") || none("No sessions logged yet.")}</div>
+        ${book.status === "reading" ? "" : `<button class="bp-act" data-detail-action="log">${ico("plus")} Log a session</button>`}
+        ${history.length ? `<h5 class="bp-sub">Times you finished it</h5><div class="bp-list">${history.map((f, i) => `<div class="bp-note"><div><p class="bp-note-text">${fmtDate(f.date)}${f.rating ? " " + starsHTML(f.rating) : ""}</p><p class="bp-note-meta">Read ${i + 1}</p></div></div>`).join("")}</div>` : ""}`,
+    };
+    const text = (title, body) => body ? `<div class="bp-text"><h5>${title}</h5><p>${esc(body)}</p></div>` : "";
     $("#detail-body").innerHTML = `
-      <div class="detail-top">
+      <div class="bp-hero">
         ${coverHTML(book)}
-        <div class="detail-info">
+        <div class="bp-info">
           <h4>${esc(book.title)}</h4>
           <p class="by">${esc(book.author) || "Unknown author"}</p>
-          <div class="detail-meta">${meta.map((m) => `<span>${m}</span>`).join("")}</div>
-          ${chipsHTML(book, false)}
+          ${bookProgress(book)}
+        </div>
+        <div class="bp-actions">
+          ${bookActions(book, true).shown.map((a, i) => `<button class="${i ? "bp-act" : "primary"}" data-detail-action="${a}"${a === "toggle-owned" ? ` aria-pressed="${!!book.owned}"` : ""}>${a === "toggle-owned" && book.owned ? ico("check") + " Owned" : a === "edit" ? ico("pencil") + " Edit" : actionHTML(a, book)}</button>`).join("")}
         </div>
       </div>
-      <div class="detail-actions">
-        ${book.status === "reading" ? `<button class="mini act-main" data-detail-action="log">＋ Log pages</button>
-        <button class="mini" data-detail-action="bookmark">🔖 Bookmark</button>
-        <button class="mini" data-detail-action="finish">✓ Finish</button>
-        <button class="mini" data-detail-action="dnf">✕ DNF</button>` : ""}
-        ${book.status === "want" ? `<button class="mini act-main" data-detail-action="start">▶ Start reading</button>` : ""}
-        ${book.status === "finished" ? `<button class="mini act-main" data-detail-action="reread">🔁 Read again</button>
-        <button class="mini" data-detail-action="rate">★ Rate</button>
-        <button class="mini" data-detail-action="recommend">🌟 Recommend</button>` : ""}
-        ${book.status === "dnf" ? `<button class="mini act-main" data-detail-action="start">▶ Pick it up again</button>` : ""}
-        <button class="mini" data-detail-action="toggle-owned">${book.owned ? "🏠 On my shelf ✓" : "🏠 I own this"}</button>
-        <button class="mini" data-detail-action="${book.lentTo ? "lend-return" : "lend"}">${book.lentTo ? "↩ Got it back" : "📤 Lend out"}</button>
-        <button class="mini" data-detail-action="spine">📷 Spine photo</button>
-        <button class="mini" data-detail-action="share-card">🖼 Share card</button>
-        <button class="mini" data-detail-action="export-md">⬇ Journal .md</button>
-        <button class="mini" data-detail-action="edit">✎ Edit</button>
-        <button class="mini danger" data-detail-action="delete">🗑 Remove</button>
+      ${bookFacts(book)}
+      ${text("About", book.description || "")}
+      ${text("Why I picked it up", book.pickReason || "")}
+      ${text("Why I set it aside", book.dnfReason || "")}
+      ${text("My notes", book.review || "")}
+      <div class="bp-tabs" role="tablist" aria-label="Notes on this book">
+        ${BOOK_TABS.map((t) => { const n = t.count(book); return `<button type="button" role="tab" id="btab-${t.id}" data-booktab="${t.id}" aria-controls="bt-${t.id}">${ico(t.icon)}<span>${t.label}${n ? ` <small>${num(n)}</small>` : ""}</span></button>`; }).join("")}
       </div>
-      ${book.description ? `<div class="detail-section"><h5>About</h5><p class="detail-desc">${esc(book.description)}</p></div>` : ""}
-      ${book.pickReason ? `<div class="detail-section"><h5>💭 Why I picked it up</h5><p class="detail-desc">${esc(book.pickReason)}</p></div>` : ""}
-      ${book.dnfReason ? `<div class="detail-section"><h5>🚧 Why I set it aside</h5><p class="detail-desc">${esc(book.dnfReason)}</p></div>` : ""}
-      <div class="detail-section">
-        <h5>📈 Reading progress</h5>
-        <div class="progress-chart">${svgProgress(book)}</div>
-      </div>
-      <div class="detail-section">
-        <h5>📓 Journal (${journal.length})</h5>
-        <div class="journal-list">${journal.map((j) => `<div class="journal-entry">
-          <div class="j-entry-head"><span class="j-entry-date">${fmtDateTime(j.date)}${j.page ? ` · p.${j.page}` : ""}</span>
-          <button class="icon-btn" data-detail-action="del-journal" data-id="${book.id}" data-journal="${j.id}" title="Delete entry">🗑</button></div>
-          <p class="j-entry-text">${esc(j.text)}</p>
-        </div>`).join("") || `<p class="muted">No entries yet — this is your diary for this book. Thoughts, theories, feelings…</p>`}</div>
-        <form id="journal-form" class="quote-form">
-          <textarea id="j-text" class="input" rows="2" placeholder="What's happening in the story? What do you think so far?"></textarea>
-          <div class="quote-form-row">
-            <input type="number" id="j-page" class="input" placeholder="Page #" min="0" max="100000" />
-            <button type="submit" class="primary">Add entry</button>
-          </div>
-        </form>
-      </div>
-      <div class="detail-section">
-        <h5>❝ Quotes &amp; highlights (${quotes.length})</h5>
-        <div class="quote-list">${quotes.map((q) => `<div class="quote"><span class="quote-text">“${esc(q.text)}”${q.page ? ` <span class="muted">— p.${q.page}</span>` : ""}</span><button class="icon-btn" data-detail-action="del-quote" data-id="${book.id}" data-quote="${q.id}" title="Delete">🗑</button></div>`).join("") || `<p class="muted">No quotes yet — add a favourite line below.</p>`}</div>
-        <form id="quote-form" class="quote-form">
-          <textarea id="q-text" class="input" rows="2" placeholder="Paste a quote or highlight…"></textarea>
-          <div class="quote-form-row">
-            <input type="number" id="q-page" class="input" placeholder="Page #" min="0" max="100000" />
-            <button type="submit" class="primary">Add quote</button>
-          </div>
-        </form>
-      </div>
-      <div class="detail-section">
-        <h5>👥 Characters (${chars.length})</h5>
-        <div class="kv-list">${chars.map((c) => `<div class="kv-row"><span class="kv-key">${esc(c.name)}</span><span class="kv-val">${esc(c.desc)}</span><button class="icon-btn" data-detail-action="del-char" data-id="${book.id}" data-char="${c.id}" title="Delete">🗑</button></div>`).join("") || `<p class="muted">Keep track of who's who — handy for big casts and long series.</p>`}</div>
-        <form id="char-form" class="kv-form">
-          <input type="text" id="char-name" class="input" placeholder="Name" required />
-          <input type="text" id="char-desc" class="input" placeholder="Who are they? (your own words)" />
-          <button type="submit" class="primary">Add</button>
-        </form>
-      </div>
-      <div class="detail-section">
-        <h5>🔤 Vocabulary (${vocab.length})</h5>
-        <div class="kv-list">${vocab.map((v) => `<div class="kv-row"><span class="kv-key">${esc(v.word)}</span><span class="kv-val">${esc(v.def)}${v.page ? ` <span class="muted">— p.${v.page}</span>` : ""}</span><button class="icon-btn" data-detail-action="del-vocab" data-id="${book.id}" data-vocab="${v.id}" title="Delete">🗑</button></div>`).join("") || `<p class="muted">New words you met in this book, with what they mean.</p>`}</div>
-        <form id="vocab-form" class="kv-form">
-          <input type="text" id="vocab-word" class="input" placeholder="Word" required />
-          <input type="text" id="vocab-def" class="input" placeholder="Meaning" />
-          <input type="number" id="vocab-page" class="input kv-page" placeholder="p." min="0" max="100000" />
-          <button type="submit" class="primary">Add</button>
-        </form>
-      </div>
-      ${history.length ? `<div class="detail-section">
-        <h5>🔁 Read history</h5>
-        <div class="kv-list">${history.map((f, i) => `<div class="kv-row"><span class="kv-key">Read #${i + 1}</span><span class="kv-val">${fmtDate(f.date)}${f.rating ? " · " + starsHTML(f.rating) : ""}</span></div>`).join("")}</div>
-      </div>` : ""}
-      <div class="detail-section">
-        <h5>Sessions (${book.logs.length})</h5>
-        <div class="logs detail-logs">
-          ${logs.length ? logs.map((l) => `<div class="log-row">
-            <span class="l-pages">+${num(l.pages)}${unitShort(book)}</span>
-            <span class="l-when">${fmtDateTime(l.date)}${l.minutes ? " · " + l.minutes + "m" : ""}</span>
-            <span class="l-note">${l.mood ? l.mood + " " : ""}${l.note ? "“" + esc(l.note) + "”" : ""}</span>
-            <span class="log-actions">
-              <button data-detail-action="edit-log" data-log="${l.id}" title="Edit log">✎</button>
-              <button data-detail-action="del-log" data-log="${l.id}" title="Delete log">🗑</button>
-            </span>
-          </div>`).join("") : `<p class="muted">No sessions logged yet.</p>`}
-        </div>
-        <button class="primary add-session" data-detail-action="log">＋ Log a session</button>
-      </div>
-      ${book.review ? `<div class="detail-section"><h5>My notes</h5><p class="detail-review">${esc(book.review)}</p></div>` : ""}`;
+      ${BOOK_TABS.map((t) => `<div class="bp-panel" role="tabpanel" id="bt-${t.id}" aria-labelledby="btab-${t.id}">${panels[t.id]}</div>`).join("")}`;
+    showBookTab(bookTab);
     if (activeView !== "book") {
         bookReturnView = activeView;
         bookReturnScroll = window.scrollY;
@@ -3704,8 +3988,12 @@ function goBackFromBook() {
     // the phone's back gesture consistent; otherwise (opened from a direct
     // link) just close and clean the hash.
     const st = histState();
-    if (st && st.fromApp)
-        history.back();
+    // From a dialog over the page (Remove), its entry has to go as well.
+    if (st && st.fromApp) {
+        const steps = st.layer && layerPushed ? -2 : -1;
+        layerPushed = false;
+        history.go(steps);
+    }
     else {
         closeBookPage();
         histCleanHash();
@@ -3732,8 +4020,15 @@ function refreshDetail(force) {
     if (!force && active && $("#detail-body").contains(active) && /^(input|textarea|select)$/i.test(active.tagName))
         return;
     const b = state.books.find((x) => x.id === currentDetailId);
-    if (b)
-        openBookPage(b, { push: false, keepScroll: true });
+    if (!b)
+        return;
+    // A redraw for one thing (deleting a quote, say) mustn't eat a journal entry
+    // half-typed in another box. Submitting a form resets it first.
+    const typed = $$("#detail-body input[id], #detail-body textarea[id]").filter((el) => el.value !== el.defaultValue).map((el) => [el.id, el.value]);
+    openBookPage(b, { push: false, keepScroll: true });
+    typed.forEach(([id, value]) => { const el = document.getElementById(id); if (el)
+        el.value = value; });
+    $$("#detail-body .composer textarea").forEach(growTextarea);
 }
 // A cumulative pages-over-time line only tells a story once there are a couple
 // of days to plot; on day one it's a flat sliver pinned to the bottom of the
@@ -3761,7 +4056,7 @@ function progressMeter(book, logs) {
     </div>`;
 }
 function svgProgress(book) {
-    const logs = book.logs.slice().filter((l) => !isNaN(new Date(l.date).getTime())).sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+    const logs = currentLogs(book).filter((l) => !isNaN(new Date(l.date).getTime())).sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
     if (!logs.length)
         return `<p class="muted">No reading sessions yet — log some pages to see your progress.</p>`;
     const distinctDays = new Set(logs.map((l) => startOfDay(new Date(l.date)))).size;
@@ -3819,7 +4114,7 @@ async function openWrapped(year) {
         if (!facts.hasData && year === undefined && years.length)
             facts = factsFor(years[0]);
         if (!facts.hasData) {
-            toast("📚", "Nothing to wrap yet", "Finish a book or log some pages and your Wrapped will be waiting.");
+            toast("books", "Nothing to wrap yet", "Finish a book or log some pages and your Wrapped will be waiting.");
             return;
         }
         const shown = facts.year;
@@ -3830,7 +4125,7 @@ async function openWrapped(year) {
             goalYear: now.getMonth() === 0 ? now.getFullYear() : null,
             toast,
             download: downloadFileBlob,
-            exportMarkdown: (y) => { downloadText("my-" + y + "-in-books.md", yearMarkdown(y)); toast("⬇️", "Year journal exported", y + " as Markdown"); },
+            exportMarkdown: (y) => { downloadText("my-" + y + "-in-books.md", yearMarkdown(y)); toast("download", "Year journal exported", y + " as Markdown"); },
             openYear: (y) => { openWrapped(y); },
             setGoal: () => {
                 switchView("goals");
@@ -3842,7 +4137,7 @@ async function openWrapped(year) {
     }
     catch (e) {
         // Only a failed module fetch lands here (offline before it was ever cached).
-        toast("⚠️", "Couldn't open Wrapped", "Check your connection and try again.");
+        toast("alert-triangle", "Couldn't open Wrapped", "Check your connection and try again.");
     }
     finally {
         wrappedOpening = false;
@@ -3861,9 +4156,9 @@ function renderWrappedBanner() {
     el.hidden = !show;
     el.innerHTML = show ? `
       <button class="wb-open" data-wrapped-open="${y}">
-        <span class="wb-spark" aria-hidden="true">✨</span>
+        <span class="wb-spark" aria-hidden="true">${ico("sparkles")}</span>
         <span class="wb-text"><strong>Your ${y} Wrapped is here</strong><small>Your year in books, one slide at a time. Here until 31 December, then in Progress › Stats.</small></span>
-        <span class="wb-go" aria-hidden="true">→</span>
+        <span class="wb-go">${ico("arrow-right")}</span>
       </button>` : "";
 }
 // ---------------------------------------------------------------------------
@@ -4099,19 +4394,19 @@ async function shareBookCard(b) {
     }
     ctx.fillStyle = "#9c5b3a";
     ctx.font = "600 26px Georgia, serif";
-    ctx.fillText("📚 " + appTitle(), W / 2, H - 90);
+    ctx.fillText(appTitle(), W / 2, H - 90);
     try {
         cv.toBlob((blob) => {
             if (!blob) {
-                toast("⚠️", "Couldn't create the card", "The cover image blocked export — try removing it.");
+                toast("alert-triangle", "Couldn't create the card", "The cover image blocked export — try removing it.");
                 return;
             }
             downloadFileBlob(slugify(b.title) + "-card.png", blob);
-            toast("🖼", "Book card saved", "A shareable image of “" + b.title + "”");
+            toast("photo", "Book card saved", "A shareable image of “" + b.title + "”");
         }, "image/png");
     }
     catch (e) {
-        toast("⚠️", "Couldn't create the card", "The cover image blocked export.");
+        toast("alert-triangle", "Couldn't create the card", "The cover image blocked export.");
     }
 }
 // "My reading right now" keepsake — a shareable snapshot of the whole shelf.
@@ -4132,7 +4427,7 @@ async function shareSnapshotCard() {
     ctx.textAlign = "center";
     ctx.fillStyle = "#9c5b3a";
     ctx.font = "600 46px Georgia, serif";
-    ctx.fillText("📚 " + appTitle(), W / 2, 135);
+    ctx.fillText(appTitle(), W / 2, 135);
     ctx.fillStyle = "#6b6258";
     ctx.font = "italic 30px Georgia, serif";
     ctx.fillText("My reading, right now", W / 2, 185);
@@ -4171,15 +4466,15 @@ async function shareSnapshotCard() {
     try {
         cv.toBlob((blob) => {
             if (!blob) {
-                toast("⚠️", "Couldn't create the card", "");
+                toast("alert-triangle", "Couldn't create the card", "");
                 return;
             }
             downloadFileBlob("my-reading-snapshot.png", blob);
-            toast("📸", "Snapshot saved", "A shareable picture of your reading right now");
+            toast("camera", "Snapshot saved", "A shareable picture of your reading right now");
         }, "image/png");
     }
     catch (e) {
-        toast("⚠️", "Couldn't create the card", "");
+        toast("alert-triangle", "Couldn't create the card", "");
     }
 }
 // --- Gift list ---------------------------------------------------------------
@@ -4221,7 +4516,7 @@ function openGiftList() {
     const box = $("#giftlist-books");
     const none = books.length === 0;
     box.innerHTML = none
-        ? `<p class="empty">Every book on your Want-to-Read list is already marked as owned (🏠). Add books you don't own yet and they'll show up here to gift.</p>`
+        ? `<p class="empty">Every book on your Want-to-Read list is already marked as owned. Add books you don't own yet and they'll show up here to gift.</p>`
         : books.map((b) => `
         <label class="giftlist-book">
           <input type="checkbox" class="giftlist-check" data-id="${esc(b.id)}" checked>
@@ -4266,7 +4561,7 @@ function drawGiftCard(books) {
     ctx.textAlign = "center";
     ctx.fillStyle = "#9c5b3a";
     ctx.font = "600 60px Georgia, serif";
-    ctx.fillText("🎁 Books I'd love", W / 2, 150);
+    ctx.fillText("Books I'd love", W / 2, 150);
     ctx.fillText("to be gifted", W / 2, 218);
     ctx.fillStyle = "#6b6258";
     ctx.font = "italic 30px Georgia, serif";
@@ -4304,7 +4599,7 @@ function drawGiftCard(books) {
         ctx.fillText("…and " + extra + " more", W / 2, H - footerH + 60);
     ctx.fillStyle = "#9c5b3a";
     ctx.font = "600 26px Georgia, serif";
-    ctx.fillText("📚 " + appTitle(), W / 2, H - 78);
+    ctx.fillText(appTitle(), W / 2, H - 78);
     ctx.textAlign = "left";
     return cv;
 }
@@ -4320,12 +4615,12 @@ function clampText(ctx, text, maxW) {
 async function shareGiftListImage() {
     const books = selectedGiftBooks();
     if (!books.length) {
-        toast("📋", "Pick at least one book", "Tick the books you'd like to include.");
+        toast("copy", "Pick at least one book", "Tick the books you'd like to include.");
         return;
     }
     const blob = await toBlobAsync(drawGiftCard(books));
     if (!blob) {
-        toast("⚠️", "Couldn't create the image", "");
+        toast("alert-triangle", "Couldn't create the image", "");
         return;
     }
     const file = new File([blob], "gift-list.png", { type: "image/png" });
@@ -4341,12 +4636,12 @@ async function shareGiftListImage() {
         }
     }
     downloadFileBlob("gift-list.png", blob);
-    toast("🖼", "Wishlist image saved", "Send it to whoever's spoiling you.");
+    toast("photo", "Wishlist image saved", "Send it to whoever's spoiling you.");
 }
 async function shareGiftListLink() {
     const books = selectedGiftBooks();
     if (!books.length) {
-        toast("📋", "Pick at least one book", "Tick the books you'd like to include.");
+        toast("copy", "Pick at least one book", "Tick the books you'd like to include.");
         return;
     }
     const url = giftListUrl(books);
@@ -4365,10 +4660,10 @@ async function shareGiftListLink() {
         : text + "\n\n" + books.map((b, i) => `${i + 1}. ${b.title}${b.author ? " — " + b.author : ""}`).join("\n");
     try {
         await navigator.clipboard.writeText(body);
-        toast("📋", "Wishlist copied", url ? "Send the link to a friend." : "Paste it to a friend.");
+        toast("copy", "Wishlist copied", url ? "Send the link to a friend." : "Paste it to a friend.");
     }
     catch (e) {
-        toast("ℹ️", "Your wishlist", body);
+        toast("info-circle", "Your wishlist", body);
     }
 }
 // Buy-search links a gift-giver can act on — ISBN when we have it, else title+author.
@@ -4385,7 +4680,7 @@ function buyLinks(title, author, isbn) {
 function openReceivedGiftList(payload) {
     const name = (payload.n || "A reader").trim();
     const books = Array.isArray(payload.b) ? payload.b : [];
-    $("#giftgot-title").textContent = "🎁 " + name + "'s wishlist";
+    $("#giftgot-title").textContent = name + "'s wishlist";
     $("#giftgot-body").innerHTML =
         `<p class="muted">${esc(name)} would love to be gifted ${books.length === 1 ? "this book" : "any of these " + books.length + " books"}. Tap a title to find it in a shop.</p>` +
             `<div class="giftgot-list">` + books.map(([title, author, isbn]) => {
@@ -4408,7 +4703,7 @@ function maybeOpenGiftLink() {
             openReceivedGiftList(payload);
     }
     catch (e) {
-        toast("⚠️", "Couldn't open that wishlist", "The link looks incomplete.");
+        toast("alert-triangle", "Couldn't open that wishlist", "The link looks incomplete.");
     }
 }
 // --- Monthly wrap-up ---
@@ -4438,12 +4733,12 @@ function openMonthlyRecap(y, m) {
     const isCurrent = y === now.getFullYear() && m === now.getMonth();
     const prev = new Date(y, m - 1, 1), next = new Date(y, m + 1, 1);
     const tile = (n, l) => `<div class="yr-tile"><div class="yr-num">${n}</div><div class="yr-lbl">${l}</div></div>`;
-    $("#month-title").textContent = "📅 " + MONTHS[m] + " " + y;
+    $("#month-title").textContent = MONTHS[m] + " " + y;
     $("#month-body").innerHTML = `
       <div class="yr-nav">
-        <button class="ghost" data-month-nav="${prev.getFullYear()}-${prev.getMonth()}">◀ ${MONTHS[prev.getMonth()]}</button>
+        <button class="ghost" data-month-nav="${prev.getFullYear()}-${prev.getMonth()}">${ico("chevron-left")} ${MONTHS[prev.getMonth()]}</button>
         <strong>${MONTHS[m]} ${y}</strong>
-        <button class="ghost" data-month-nav="${next.getFullYear()}-${next.getMonth()}"${isCurrent ? " disabled" : ""}>${MONTHS[next.getMonth()]} ▶</button>
+        <button class="ghost" data-month-nav="${next.getFullYear()}-${next.getMonth()}"${isCurrent ? " disabled" : ""}>${MONTHS[next.getMonth()]} ${ico("chevron-right")}</button>
       </div>
       ${(logs.length || finished.length) ? `
       <div class="yr-tiles">
@@ -4475,7 +4770,7 @@ function maybeShowMonthlyRecap() {
     prev.setDate(1);
     prev.setMonth(prev.getMonth() - 1);
     if (monthLogs(prev.getFullYear(), prev.getMonth()).length) {
-        setTimeout(() => { openMonthlyRecap(prev.getFullYear(), prev.getMonth()); toast("📅", "Your month in books", "Here's your " + prev.toLocaleDateString(undefined, { month: "long" }) + " recap!"); }, 900);
+        setTimeout(() => { openMonthlyRecap(prev.getFullYear(), prev.getMonth()); toast("calendar", "Your month in books", "Here's your " + prev.toLocaleDateString(undefined, { month: "long" }) + " recap!"); }, 900);
     }
 }
 // ---------------------------------------------------------------------------
@@ -4486,35 +4781,35 @@ function journeyEventsUncached() {
     const ev = [];
     state.books.forEach((b) => {
         if (b.addedAt)
-            ev.push({ t: b.addedAt, icon: "➕", title: `Added “${b.title}”`, sub: b.pickReason ? "💭 " + b.pickReason : "", id: b.id });
+            ev.push({ t: b.addedAt, icon: "plus", title: `Added “${b.title}”`, sub: b.pickReason || "", id: b.id });
         if (b.startedAt && b.status !== "want")
-            ev.push({ t: b.startedAt, icon: "▶️", title: `Started “${b.title}”`, sub: "", id: b.id });
+            ev.push({ t: b.startedAt, icon: "player-play", title: `Started ${isRereading(b) ? "re-reading " : ""}“${b.title}”`, sub: "", id: b.id });
         b.logs.forEach((l) => ev.push({
-            t: l.date, icon: "📖",
+            t: l.date, icon: "book",
             title: `Read ${num(l.pages)} ${unitLabel(b)} of “${b.title}”`,
             sub: [l.mood, l.minutes ? l.minutes + " min" : "", l.note ? "“" + l.note + "”" : ""].filter(Boolean).join(" · "),
             id: b.id,
         }));
-        (b.journal || []).forEach((j) => ev.push({ t: j.date, icon: "📓", title: `Journal — “${b.title}”`, sub: (j.page ? "p." + j.page + " · " : "") + j.text, id: b.id }));
+        (b.journal || []).forEach((j) => ev.push({ t: j.date, icon: "notebook", title: `Journal — “${b.title}”`, sub: (j.page ? "p." + j.page + " · " : "") + j.text, id: b.id }));
         (b.quotes || []).forEach((q) => { if (q.at)
-            ev.push({ t: q.at, icon: "❝", title: `Saved a quote from “${b.title}”`, sub: "“" + q.text + "”", id: b.id }); });
+            ev.push({ t: q.at, icon: "quote", title: `Saved a quote from “${b.title}”`, sub: "“" + q.text + "”", id: b.id }); });
         const history = (b.finishHistory || []).filter((f) => f.date);
-        history.forEach((f, i) => ev.push({ t: f.date, icon: "🏁", title: (i > 0 ? "Re-read" : "Finished") + ` “${b.title}”`, sub: f.rating ? "Rated " + fmtRating(f.rating) + "★" : "", id: b.id }));
+        history.forEach((f, i) => ev.push({ t: f.date, icon: "flag", title: (i > 0 ? "Re-read" : "Finished") + ` “${b.title}”`, sub: f.rating ? "Rated " + fmtRating(f.rating) + "★" : "", id: b.id }));
         if (b.status === "finished" && b.finishedAt && !history.length)
-            ev.push({ t: b.finishedAt, icon: "🏁", title: `Finished “${b.title}”`, sub: b.rating ? "Rated " + fmtRating(b.rating) + "★" : "", id: b.id });
+            ev.push({ t: b.finishedAt, icon: "flag", title: `Finished “${b.title}”`, sub: b.rating ? "Rated " + fmtRating(b.rating) + "★" : "", id: b.id });
         if (b.status === "dnf" && b.finishedAt)
-            ev.push({ t: b.finishedAt, icon: "🚧", title: `Set aside “${b.title}”`, sub: b.dnfReason ? "“" + b.dnfReason + "”" : "", id: b.id });
+            ev.push({ t: b.finishedAt, icon: "book-off", title: `Set aside “${b.title}”`, sub: b.dnfReason ? "“" + b.dnfReason + "”" : "", id: b.id });
     });
     return ev.filter((e) => e.t && !isNaN(new Date(e.t).getTime())).sort((a, b) => new Date(b.t).getTime() - new Date(a.t).getTime());
 }
 function ownedCardHTML(b) {
-    const statusLabels = { want: "📌 Want to read", reading: "📖 Reading now", finished: "✓ Read", dnf: "✕ Set aside" };
+    const statusLabels = { want: "Want to read", reading: "Reading now", finished: "Read", dnf: "Set aside" };
     return `<article class="book-card lib-card" data-id="${b.id}">
       ${coverHTML(b)}
       <h3 class="book-title">${fmtIcon(b)}${esc(b.title)}</h3>
       <p class="book-author">${esc(b.author) || "Unknown author"}${seriesLabel(b)}</p>
       <p class="lib-date">${statusLabels[b.status] || ""} ${lentBadgeHTML(b)}</p>
-      ${b.location ? `<p class="own-loc">📍 ${esc(b.location)}</p>` : ""}
+      ${b.location ? `<p class="own-loc">${ico("map-pin")} ${esc(b.location)}</p>` : ""}
     </article>`;
 }
 function renderOwned() {
@@ -4527,7 +4822,7 @@ function renderOwned() {
         locSel.hidden = locs.length === 0;
         if (ownedLocation && !locs.some((l) => l.toLowerCase() === ownedLocation.toLowerCase()))
             ownedLocation = "";
-        locSel.innerHTML = `<option value="">📍 Anywhere</option>` + locs.map((l) => `<option value="${esc(l)}">📍 ${esc(l)}</option>`).join("");
+        locSel.innerHTML = `<option value="">Anywhere</option>` + locs.map((l) => `<option value="${esc(l)}">${esc(l)}</option>`).join("");
         locSel.value = ownedLocation;
     }
     // "Bought but haven't touched" — owned, not started, nothing logged.
@@ -4538,7 +4833,7 @@ function renderOwned() {
         ub.hidden = owned.length === 0;
         ub.setAttribute("aria-pressed", ownedUnreadOnly ? "true" : "false");
         ub.classList.toggle("active", ownedUnreadOnly);
-        ub.textContent = ownedUnreadOnly ? "📖 Unread only ✓" : `📖 Unread (${unreadCount})`;
+        setLabel(ub, ownedUnreadOnly ? "check" : "book", ownedUnreadOnly ? "Unread only" : `Unread (${unreadCount})`);
     }
     const list = owned
         .filter((b) => bookMatches(b, q))
@@ -4574,7 +4869,7 @@ function renderOwned() {
     const empty = $("#owned-empty");
     if (owned.length === 0 && !q) {
         empty.hidden = false;
-        empty.textContent = "Nothing marked as owned yet. Open any book and tap “🏠 I own this”, or tick the checkbox when adding a book — then this shelf travels with you to the bookshop.";
+        empty.textContent = "Nothing marked as owned yet. Open any book and tap “I own this”, or tick the checkbox when adding a book — then this shelf travels with you to the bookshop.";
     }
     else if (list.length === 0 && elsewhere.length === 0) {
         empty.hidden = false;
@@ -4601,7 +4896,7 @@ function renderJourney() {
         lastDay = day;
         return monthHead + head + `<button class="j-event" data-action="detail" data-id="${e.id}">
 
-        <span class="j-icon">${e.icon}</span>
+        <span class="j-icon">${ico(e.icon)}</span>
         <span class="j-body"><span class="j-title">${esc(e.title)}</span>${e.sub ? `<span class="j-sub">${esc(e.sub)}</span>` : ""}</span>
         <span class="j-time">${new Date(e.t).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</span>
       </button>`;
@@ -4611,48 +4906,52 @@ function renderStorageStatus() {
     const el = $("#storage-status");
     if (!el)
         return;
+    // Everyday "Synced" lives on the Profile page. Up here only when something
+    // needs the reader, because then it can't wait for them to go and look.
+    el.hidden = !(storageFull || (syncEnabled() && (!auth || syncStatus === "error" || syncStatus === "offline")));
     // A device that can't write locally is the most important thing to say, even
     // above sync state — cloud sync doesn't help if this device drops changes.
     if (storageFull) {
-        el.textContent = "⚠️ Not saving on this device";
+        setLabel(el, "alert-triangle", "Not saving on this device");
         el.title = "This browser refused to store your latest changes (out of space). Export a backup, then free some room. Tap for settings.";
         return;
     }
     if (syncEnabled() && auth && auth.user) {
         const last = relTimeShort(loadLastSync());
-        let txt, note;
+        let txt, note, icon = "cloud";
         if (syncStatus === "syncing") {
-            txt = "☁️ Syncing…";
+            txt = "Syncing…";
             note = "Saving your latest changes to your account.";
         }
         else if (syncStatus === "offline") {
-            txt = "📴 Offline";
+            icon = "wifi-off";
+            txt = "Offline";
             note = "You're offline — changes are saved on this device and will sync when you're back.";
         }
         else if (syncStatus === "error") {
-            txt = "⚠️ Sync paused";
+            icon = "alert-triangle";
+            txt = "Sync paused";
             note = "Couldn't reach your account — changes are safe on this device and will retry.";
         }
         else {
-            txt = "☁️ Synced" + (last ? " · " + last : "");
+            txt = "Synced" + (last ? " · " + last : "");
             note = "Your books sync privately to your account (" + auth.user.email + ").";
         }
-        el.textContent = txt;
+        setLabel(el, icon, txt);
         el.title = note + " Tap for settings.";
         return;
     }
     if (syncEnabled() && (syncStatus === "needslogin" || loadSignedOut())) {
-        el.textContent = "🔑 Sign in to sync";
+        setLabel(el, "key", "Sign in to sync");
         el.title = "Your session expired — sign in again to resume syncing. Tap for settings.";
         return;
     }
     if (fileHandle) {
-        el.textContent = "💾 synced to file";
+        setLabel(el, "device-floppy", "synced to file");
         el.title = "Changes are written to your connected JSON file. Tap for settings.";
         return;
     }
-    const lock = storagePersisted ? " 🔒" : "";
-    el.textContent = (supportsFS ? "💾 saved in this browser" : "💾 saved on this device") + lock;
+    setLabel(el, "device-floppy", supportsFS ? "saved in this browser" : "saved on this device");
     el.title = (storagePersisted ? "Your data is stored persistently and won't be auto-cleared by the browser."
         : "Saved locally in this browser. Tip: add to your home screen, and export a backup now and then.") + " Tap for settings.";
 }
@@ -4661,20 +4960,20 @@ function renderStorageStatus() {
 // ---------------------------------------------------------------------------
 function syncBadgeText() {
     if (!syncEnabled())
-        return "💾 Saved on this device";
+        return "Saved on this device";
     if ((!auth || !auth.user) && loadSignedOut())
-        return "🔑 Signed out — saved on this device only";
+        return "Signed out — saved on this device only";
     if (!auth || !auth.user)
-        return "💾 Saved on this device (not signed in)";
+        return "Saved on this device (not signed in)";
     if (syncStatus === "syncing")
-        return "☁️ Syncing…";
+        return "Syncing…";
     if (syncStatus === "offline")
-        return "📴 Offline — saved on this device";
+        return "Offline — saved on this device";
     if (syncStatus === "error")
-        return "⚠️ Sync paused — saved on this device";
+        return "Sync paused — saved on this device";
     if (syncStatus === "needslogin")
-        return "🔑 Session expired";
-    return "☁️ Synced to your account";
+        return "Session expired";
+    return "Synced to your account";
 }
 function renderSettings() {
     const acct = $("#settings-account");
@@ -4683,14 +4982,14 @@ function renderSettings() {
     const actions = $("#settings-account-actions");
     if (syncEnabled() && auth && auth.user) {
         acct.textContent = "Signed in as " + auth.user.fullName + " (" + auth.user.email + ")";
-        actions.innerHTML = '<button class="ghost" data-settings-action="syncnow">🔄 Sync now</button>'
-            + '<button class="ghost" data-settings-action="password">🔑 Change password</button>'
-            + '<button class="ghost danger" data-settings-action="signout">Sign out</button>';
+        actions.innerHTML = `<button class="ghost" data-settings-action="syncnow">${ico("refresh")} Sync now</button>`
+            + `<button class="ghost" data-settings-action="password">${ico("key")} Change password</button>`
+            + `<button class="ghost danger" data-settings-action="signout">${ico("logout")} Sign out</button>`;
     }
     else if (syncEnabled()) {
         // Behind the login screen; only reachable for the instant before it shows.
         acct.textContent = "Not signed in.";
-        actions.innerHTML = '<button class="primary" data-settings-action="signin">👤 Log in</button>';
+        actions.innerHTML = `<button class="primary" data-settings-action="signin">${ico("login")} Log in</button>`;
     }
     else {
         acct.textContent = "Your books are saved locally on this device.";
@@ -4702,7 +5001,19 @@ function renderSettings() {
         ? (last ? "Last synced " + relTimeLong(last) : "Not synced yet")
         : "";
     $("#settings-version").textContent = "Enkela's Bookshelf · version " + APP_VERSION;
-    renderBackupHealth();
+    // Each section's one-line answer, so most visits don't need to open it.
+    $("#set-account-note").textContent = !syncEnabled() ? "This device only" : syncStatus === "idle" && auth ? "Synced" + (last ? " " + relTimeLong(last) : "") : syncBadgeText().replace(/ — .*/, "");
+    const lastX = loadLastExport();
+    $("#set-data-note").textContent = lastX ? "Last backup " + relTimeLong(lastX) : "No backup file yet";
+    const issues = shelfDoctorCount();
+    $("#set-health-note").textContent = issues ? issues + " to tidy" : "All good";
+    $("#set-app-note").textContent = APP_VERSION;
+    $("#settings-data-hint").textContent = syncEnabled() && auth
+        ? "Your books sync to your account. A backup file is an extra safety net, handy before big changes."
+        : "Your books are kept on this device only. Export a backup file every so often, especially before big changes.";
+    // Reads every ePub's size, so only while someone is looking.
+    if ($("#set-data").open)
+        renderBackupHealth();
 }
 // A tiny at-a-glance "is my data safe?" panel: what's here, when it was last
 // backed up, whether the browser promised to keep it.
@@ -4715,20 +5026,20 @@ function renderBackupHealth() {
     const days = lastX ? Math.floor((Date.now() - new Date(lastX).getTime()) / DAY) : null;
     const stale = lastX === null || days > 30;
     const rows = [
-        `<div class="bh-row"><span>📚</span><span>${state.books.length} book${state.books.length === 1 ? "" : "s"} · ${num(logs)} reading session${logs === 1 ? "" : "s"} on this device</span></div>`,
-        `<div class="bh-row${stale ? " warn" : ""}"><span>🛟</span><span>Last backup export: <strong>${lastX ? relTimeLong(lastX) : "never"}</strong>${stale ? " — a fresh one wouldn't hurt" : ""}</span></div>`,
-        `<div class="bh-row" id="bh-persist"><span>🔒</span><span>Checking storage protection…</span></div>`,
-        `<div class="bh-row" id="bh-epubs" hidden><span>📕</span><span></span></div>`,
+        `<div class="bh-row"><span>${ico("books")}</span><span>${state.books.length} book${state.books.length === 1 ? "" : "s"} · ${num(logs)} reading session${logs === 1 ? "" : "s"} on this device</span></div>`,
+        `<div class="bh-row${stale ? " warn" : ""}"><span>${ico("lifebuoy")}</span><span>Last backup export: <strong>${lastX ? relTimeLong(lastX) : "never"}</strong>${stale ? " — a fresh one wouldn't hurt" : ""}</span></div>`,
+        `<div class="bh-row" id="bh-persist"><span>${ico("lock")}</span><span>Checking storage protection…</span></div>`,
+        `<div class="bh-row" id="bh-epubs" hidden><span>${ico("book-2")}</span><span></span></div>`,
     ];
     const replaced = ownReplaced();
     if (replaced)
-        rows.push(`<div class="bh-row warn"><span>↩️</span><span>${esc(replacedLabel(replaced))} ${esc(relTimeLong(replaced.at))}. <button class="linklike" data-settings-action="restore-replaced">Restore it</button> · <button class="linklike" data-settings-action="discard-replaced">Discard</button></span></div>`);
+        rows.push(`<div class="bh-row warn"><span>${ico("arrow-back-up")}</span><span>${esc(replacedLabel(replaced))} ${esc(relTimeLong(replaced.at))}. <button class="linklike" data-settings-action="restore-replaced">Restore it</button> · <button class="linklike" data-settings-action="discard-replaced">Discard</button></span></div>`);
     box.innerHTML = rows.join("");
     if (navigator.storage && navigator.storage.persisted) {
         navigator.storage.persisted().then((p) => {
             const el = $("#bh-persist");
             if (el)
-                el.innerHTML = `<span>${p ? "🔒" : "⚠️"}</span><span>${p ? "The browser granted persistent storage — it won't auto-clear your data." : "Storage isn't marked persistent yet — installing the app (Add to Home Screen) protects it."}</span>`;
+                el.innerHTML = `<span>${ico(p ? "lock" : "alert-triangle")}</span><span>${p ? "The browser granted persistent storage — it won't auto-clear your data." : "Storage isn't marked persistent yet — installing the app (Add to Home Screen) protects it."}</span>`;
         }).catch(() => { const el = $("#bh-persist"); if (el)
             el.hidden = true; });
     }
@@ -4758,8 +5069,8 @@ function openConflicts() {
     const log = loadConflictLog();
     body.innerHTML = log.length
         ? `<p class="muted">When two devices change the bookshelf at the same time, you pick a winner. Every time that happened is listed here.</p>`
-            + log.map((c) => `<div class="conflict-row"><strong>${esc(relTimeLong(c.at))}</strong> · during ${esc(c.where)} → ${esc(c.choice)} <span class="muted">(${c.books} books after)</span></div>`).join("")
-        : `<p class="empty">No sync conflicts so far — every change has merged cleanly. 🎉</p>`;
+            + log.map((c) => `<div class="conflict-row"><strong>${esc(relTimeLong(c.at))}</strong> · during ${esc(c.where)}: ${esc(c.choice)} <span class="muted">(${c.books} books after)</span></div>`).join("")
+        : `<p class="empty">No sync conflicts so far — every change has merged cleanly.</p>`;
     showModal("conflicts-modal");
 }
 // A gentle, throttled nudge when the library has grown but no export exists
@@ -4777,23 +5088,32 @@ function maybeBackupReminder() {
         if (ageDays < ((syncEnabled() && auth) ? 60 : 30))
             return;
         localStorage.setItem(BACKUPNAG_KEY, String(now));
-        toast("🛟", "Backup reminder", lastX
-            ? "It's been " + Math.round(ageDays) + " days since your last export — Settings → ⬇ Export backup."
-            : "You've never exported a backup — Settings → ⬇ Export backup takes two taps.");
+        toast("lifebuoy", "Backup reminder", lastX
+            ? "It's been " + Math.round(ageDays) + " days since your last export — Profile › Backups › Export backup."
+            : "You've never exported a backup — Profile › Backups › Export backup takes two taps.");
     }
     catch (e) { /* ignore */ }
 }
-function openSettings() { closeAccountMenu(); renderSettings(); showModal("settings-modal"); }
+/** The Profile page, opened at one of its settings. */
+function openSettings(section = "set-account") {
+    goToTab("profile");
+    const el = $("#" + section);
+    el.open = true;
+    el.scrollIntoView({ block: "center" });
+}
 function clearLocalData() {
     const msg = (syncEnabled() && auth)
         ? "Clear this device's copy of your bookshelf?\n\nYour books stay safe in your account and download again on the next sign-in/sync. To erase everything, sign out or delete your account."
         : "Erase all bookshelf data on this device?\n\nThis cannot be undone. Export a backup first if you're not sure.";
     if (!confirm(msg))
         return;
+    clearTimeout(pushTimer);
     try {
         localStorage.removeItem(STORAGE_KEY);
     }
     catch (e) { /* ignore */ }
+    saveSyncBase(null);
+    shelfReady = false; // the public card waits until the books are back
     state = defaultState();
     invalidateDerived();
     knownBadges = new Set();
@@ -4803,7 +5123,7 @@ function clearLocalData() {
         switchView("reading");
     render();
     renderSettings();
-    toast("🧹", "Device data cleared", (syncEnabled() && auth) ? "Your account copy is untouched." : "Your bookshelf on this device is empty now.");
+    toast("eraser", "Device data cleared", (syncEnabled() && auth) ? "Your account copy is untouched." : "Your bookshelf on this device is empty now.");
 }
 async function refreshAppFiles() {
     if (!confirm("Refresh the app's files?\n\nThis clears the cached app and reloads the latest version. Your books are safe."))
@@ -4833,18 +5153,19 @@ function duplicateGroups() {
 }
 function shelfDoctorIssues() {
     const bs = state.books;
-    return [
-        { key: "cover", icon: "🖼", label: "Missing cover", fix: "cover", books: bs.filter((b) => !b.coverUrl) },
-        { key: "author", icon: "✍️", label: "Missing author", fix: "edit", books: bs.filter((b) => !(b.author || "").trim()) },
-        { key: "pages", icon: "📄", label: "No page / length count", fix: "edit", books: bs.filter((b) => !b.totalPages) },
-        { key: "genre", icon: "🏷️", label: "No genres yet", fix: "genres", books: bs.filter((b) => !(b.tags && b.tags.length)) },
-        { key: "finish", icon: "📅", label: "Finished, but no date", fix: "edit", books: bs.filter((b) => b.status === "finished" && !b.finishedAt) },
-        { key: "series", icon: "#️⃣", label: "In a series, no book number", fix: "edit", books: bs.filter((b) => (b.seriesName || "").trim() && b.seriesNumber == null) },
-        { key: "dup", icon: "👯", label: "Possible duplicates", fix: "dup", groups: duplicateGroups() },
-    ].filter((g) => (g.books ? g.books.length : g.groups.length) > 0);
+    const all = [
+        { key: "cover", icon: "photo", label: "Missing cover", fix: "cover", books: bs.filter((b) => !b.coverUrl) },
+        { key: "author", icon: "pencil", label: "Missing author", fix: "edit", books: bs.filter((b) => !(b.author || "").trim()) },
+        { key: "pages", icon: "file-text", label: "No page / length count", fix: "edit", books: bs.filter((b) => !b.totalPages) },
+        { key: "genre", icon: "tag", label: "No genres yet", fix: "genres", books: bs.filter((b) => !(b.tags && b.tags.length)) },
+        { key: "finish", icon: "calendar", label: "Finished, but no date", fix: "edit", books: bs.filter((b) => b.status === "finished" && !b.finishedAt) },
+        { key: "series", icon: "list-numbers", label: "In a series, no book number", fix: "edit", books: bs.filter((b) => (b.seriesName || "").trim() && b.seriesNumber == null) },
+        { key: "dup", icon: "copy", label: "Possible duplicates", fix: "dup", groups: duplicateGroups() },
+    ];
+    return all.filter((g) => (g.books || g.groups || []).length > 0);
 }
-function shelfDoctorCount() { return shelfDoctorIssues().reduce((s, g) => s + (g.books ? g.books.length : g.groups.length), 0); }
-function fixLabel(fix) { return fix === "cover" ? "🔍 Find cover" : fix === "genres" ? "✨ Fetch genres" : "✎ Edit"; }
+function shelfDoctorCount() { return shelfDoctorIssues().reduce((s, g) => s + ((g.books || g.groups || []).length), 0); }
+function fixLabel(fix) { return fix === "cover" ? ico("search") + " Find cover" : fix === "genres" ? ico("sparkles") + " Fetch genres" : ico("pencil") + " Edit"; }
 async function fetchGenresForBook(book) {
     let docs = await searchOpenLibrary(book.title, book.author, book.isbn);
     if (book.author && !book.isbn) {
@@ -4871,7 +5192,7 @@ async function backfillGenres() {
     if (genreBackfillBusy)
         return;
     if (navigator.onLine === false) {
-        toast("📡", "You're offline", "Genre lookup needs a connection.");
+        toast("cloud-up", "You're offline", "Genre lookup needs a connection.");
         return;
     }
     genreBackfillBusy = true;
@@ -4879,7 +5200,7 @@ async function backfillGenres() {
     try {
         const todo = state.books.filter((b) => !(b.tags && b.tags.length));
         if (!todo.length) {
-            toast("🎉", "Nothing to do", "Every book already has genres.");
+            toast("confetti", "Nothing to do", "Every book already has genres.");
             return;
         }
         let filled = 0;
@@ -4906,7 +5227,7 @@ async function backfillGenres() {
         }
         if (filled)
             commit();
-        toast("🏷️", filled ? "Genres added" : "No genres found", filled ? `Filled in ${filled} book${filled === 1 ? "" : "s"}.` : "Try adding a few by hand.");
+        toast("tag", filled ? "Genres added" : "No genres found", filled ? `Filled in ${filled} book${filled === 1 ? "" : "s"}.` : "Try adding a few by hand.");
     }
     finally {
         genreBackfillBusy = false;
@@ -4918,10 +5239,15 @@ function mergeDuplicateGroup(group) {
     const title = group[0].title;
     if (!confirm(`Merge ${group.length} copies of “${title}” into one?\n\nReading logs, quotes, journal, tags and shelves are combined; the extra copies are removed. This can't be undone.`))
         return;
-    const primary = group.slice().sort((a, b) => (b.logs.length - a.logs.length) || (new Date(a.addedAt).getTime() - new Date(b.addedAt).getTime()))[0];
+    // The copy that got furthest is the one kept: a finished book mustn't go back to
+    // the want list because its other copy was added first.
+    const rank = (b) => isRereading(b) ? 4 : { finished: 3, reading: 2, dnf: 1, want: 0 }[b.status];
+    const primary = group.slice().sort((a, b) => (rank(b) - rank(a)) || (b.logs.length - a.logs.length) || (new Date(a.addedAt).getTime() - new Date(b.addedAt).getTime()))[0];
     const others = group.filter((b) => b !== primary);
     others.forEach((o) => {
-        primary.logs = primary.logs.concat(o.logs || []);
+        // Its pages are counted already, so another copy's "whole book" entry would count them twice.
+        const counted = hasFinished(primary) && primary.logs.length > 0;
+        primary.logs = primary.logs.concat((o.logs || []).filter((l) => !(counted && (l.note === "Added as already read" || l.note === "Imported from Goodreads"))));
         primary.quotes = (primary.quotes || []).concat(o.quotes || []);
         primary.journal = (primary.journal || []).concat(o.journal || []);
         primary.characters = (primary.characters || []).concat(o.characters || []);
@@ -4939,7 +5265,7 @@ function mergeDuplicateGroup(group) {
             primary.seriesNumber = o.seriesNumber;
         if (!primary.rating && o.rating)
             primary.rating = o.rating;
-        if (!primary.finishedAt && o.finishedAt)
+        if (!primary.finishedAt && o.finishedAt && hasFinished(o))
             primary.finishedAt = o.finishedAt;
         if (!primary.startedAt && o.startedAt)
             primary.startedAt = o.startedAt;
@@ -4948,7 +5274,7 @@ function mergeDuplicateGroup(group) {
     state.books = state.books.filter((b) => !removeIds.has(b.id));
     commit();
     renderShelfDoctor();
-    toast("🔗", "Merged", title);
+    toast("link", "Merged", title);
 }
 function renderShelfDoctor() {
     const body = $("#doctor-body");
@@ -4960,29 +5286,34 @@ function renderShelfDoctor() {
         return;
     }
     if (!issues.length) {
-        body.innerHTML = `<p class="doctor-clean">🎉 Your shelves look healthy — nothing needs attention.</p>`;
+        body.innerHTML = `<p class="doctor-clean">${ico("confetti")} Your shelves look healthy — nothing needs attention.</p>`;
         return;
     }
-    const total = issues.reduce((s, g) => s + (g.books ? g.books.length : g.groups.length), 0);
+    const total = issues.reduce((s, g) => s + ((g.books || g.groups || []).length), 0);
     body.innerHTML = `<p class="muted doctor-intro">${total} thing${total === 1 ? "" : "s"} could use attention. Fix what you like — none of it is required.</p>` +
         issues.map((g) => {
-            const count = g.books ? g.books.length : g.groups.length;
+            const count = (g.books || g.groups || []).length;
             let rows;
             if (g.key === "dup") {
-                rows = g.groups.map((grp) => `<div class="doctor-row"><div class="doctor-book"><span class="doctor-title">${esc(grp.books[0].title)}</span><span class="muted"> · ${grp.books.length} copies${grp.books[0].author ? " · " + esc(grp.books[0].author) : ""}</span></div><button class="mini" data-doctor-merge="${esc(grp.key)}">🔗 Merge</button></div>`).join("");
+                rows = g.groups.map((grp) => `<div class="doctor-row"><div class="doctor-book"><span class="doctor-title">${esc(grp.books[0].title)}</span><span class="muted"> · ${grp.books.length} copies${grp.books[0].author ? " · " + esc(grp.books[0].author) : ""}</span></div><button class="mini" data-doctor-merge="${esc(grp.key)}">${ico("link")} Merge</button></div>`).join("");
             }
             else {
                 rows = g.books.map((b) => `<div class="doctor-row"><div class="doctor-book"><span class="doctor-title">${esc(b.title)}</span>${b.author ? `<span class="muted"> · ${esc(b.author)}</span>` : ""}</div><button class="mini" data-doctor-fix="${g.fix}" data-id="${esc(b.id)}">${fixLabel(g.fix)}</button></div>`).join("");
             }
-            return `<details class="doctor-group"${count <= 6 ? " open" : ""}><summary>${g.icon} ${g.label} <span class="doctor-count">${count}</span></summary>${rows}</details>`;
+            return `<details class="doctor-group"${count <= 6 ? " open" : ""}><summary>${ico(g.icon)} ${g.label} <span class="doctor-count">${count}</span></summary>${rows}</details>`;
         }).join("");
 }
-function openShelfDoctor() { closeAccountMenu(); renderShelfDoctor(); showModal("doctor-modal"); }
+function openShelfDoctor() { renderShelfDoctor(); showModal("doctor-modal"); }
 // ---------------------------------------------------------------------------
 // Reading Clubs (spoiler-safe, account-backed; needs the sync worker + D1)
 // ---------------------------------------------------------------------------
 let currentClubId = null, clubPollTimer = null, clubSocket = null;
-function clubApi(path, opts) { return apiFetch("/api/clubs" + path, opts || {}); }
+// Offline, fetch throws instead of answering. Clubs and the board get an answer
+// either way, so "it didn't work" is said, and typed text put back, in one place.
+function orOffline(call) {
+    return call.catch(() => ({ res: { ok: false, status: 0 }, data: { error: "Check your connection and try again." } }));
+}
+function clubApi(path, opts) { return orOffline(apiFetch("/api/clubs" + path, opts || {})); }
 function firstName(n) { return String(n || "?").trim().split(/\s+/)[0] || "?"; }
 // Realtime: a WebSocket to the club's Durable Object. On any nudge we re-fetch
 // from D1 (so the spoiler gate stays server-side). Polling remains a fallback.
@@ -5035,15 +5366,14 @@ catch (e) { /* ignore */ } }
 // Shows the clubs modal (auth-gated) without loading anything into it yet.
 // Returns false when the user still needs to sign in first.
 function openClubsShell() {
-    closeAccountMenu();
     if (!syncEnabled()) {
-        toast("ℹ️", "Clubs need an account", "This feature syncs with friends via your account.");
+        toast("info-circle", "Clubs need an account", "This feature syncs with friends via your account.");
         return false;
     }
     if (!auth) {
         closeModals();
         openAuthGate("login");
-        toast("👤", "Sign in first", "Reading clubs sync with friends through your account.");
+        toast("user", "Sign in first", "Reading clubs sync with friends through your account.");
         return false;
     }
     currentClubId = null;
@@ -5063,14 +5393,14 @@ async function joinClubByCode(code) {
     try {
         const { res, data } = await clubApi("/join", { method: "POST", body: JSON.stringify({ joinCode: code, displayName: clubDisplayName() }) });
         if (res.ok && data.clubId) {
-            toast("👥", "Joined the club!", "");
+            toast("users", "Joined the club!", "");
             openClub(data.clubId);
             return;
         }
-        toast("⚠️", "Couldn't join", (data && data.error) || "Check the code and try again.");
+        toast("alert-triangle", "Couldn't join", (data && data.error) || "Check the code and try again.");
     }
     catch (e) {
-        toast("📴", "Couldn't reach the club server", "Check your connection and try the code again.");
+        toast("wifi-off", "Couldn't reach the club server", "Check your connection and try the code again.");
     }
     renderClubsListScreen();
 }
@@ -5096,10 +5426,10 @@ async function shareClubInvite(code, bookTitle) {
     }
     try {
         await navigator.clipboard.writeText(url ? text + "\n" + url : text);
-        toast("📋", "Invite copied", "Send it to a friend.");
+        toast("copy", "Invite copied", "Send it to a friend.");
     }
     catch (e) {
-        toast("ℹ️", "Invite code " + code, url);
+        toast("info-circle", "Invite code " + code, url);
     }
 }
 function maybePendingClubJoin() {
@@ -5182,7 +5512,7 @@ async function refreshClub(quiet) {
     const [detailR, commentsR] = await Promise.all([clubApi("/" + clubId), clubApi("/" + clubId + "/comments")]);
     if (!detailR.res.ok) {
         if (!quiet)
-            $("#clubs-body").innerHTML = `<p class="empty">Couldn't open this club.</p><button class="mini" data-club-back>← All clubs</button>`;
+            $("#clubs-body").innerHTML = `<p class="empty">Couldn't open this club.</p><button class="mini" data-club-back>${ico("arrow-left")} All clubs</button>`;
         return;
     }
     // Don't clobber the box the user is typing in on a background poll.
@@ -5200,7 +5530,7 @@ function renderClubScreen(d, cm) {
     const comments = cm.comments || [];
     const locked = cm.lockedAhead || 0;
     body.innerHTML = `
-      <button class="mini" data-club-back>← All clubs</button>
+      <button class="mini" data-club-back>${ico("arrow-left")} All clubs</button>
       <h3 class="club-title">${esc(d.club.book_title)}</h3>
       ${d.club.book_author ? `<p class="muted club-sub">${esc(d.club.book_author)}</p>` : ""}
       <div class="club-members">${members.map((m) => clubMemberHTML(m, me.uid)).join("")}</div>
@@ -5209,8 +5539,8 @@ function renderClubScreen(d, cm) {
         <input type="range" id="club-progress-range" min="0" max="100" value="${myPct}" />
       </div>
       <div class="club-comments">
-        ${comments.length ? comments.map(clubCommentHTML).join("") : `<p class="muted">No comments you can see yet${myPct < 100 ? " — read on to unlock more" : ""}.</p>`}
-        ${locked ? `<p class="club-locked">🔒 ${locked} comment${locked === 1 ? "" : "s"} ahead — keep reading to unlock ${locked === 1 ? "it" : "them"}.</p>` : ""}
+        ${comments.length ? comments.map((c) => clubCommentHTML(c, me.uid)).join("") : `<p class="muted">No comments you can see yet${myPct < 100 ? " — read on to unlock more" : ""}.</p>`}
+        ${locked ? `<p class="club-locked">${ico("lock")} ${locked} comment${locked === 1 ? "" : "s"} ahead — keep reading to unlock ${locked === 1 ? "it" : "them"}.</p>` : ""}
       </div>
       <form id="club-comment-form" class="club-comment-form">
         <input class="input" id="club-comment-body" placeholder="Share a thought (up to where you are)…" maxlength="2000" autocomplete="off" />
@@ -5219,7 +5549,7 @@ function renderClubScreen(d, cm) {
       <div class="club-foot">
         <span class="muted">Invite code: <strong>${esc(d.joinCode || "—")}</strong></span>
         <button class="mini" data-club-copy="${esc(d.joinCode || "")}">Copy code</button>
-        <button class="mini" data-club-share="${esc(d.joinCode || "")}" data-club-share-title="${esc(d.club.book_title || "")}">📤 Share invite</button>
+        <button class="mini" data-club-share="${esc(d.joinCode || "")}" data-club-share-title="${esc(d.club.book_title || "")}">${ico("share")} Share invite</button>
         <button class="mini danger" data-club-leave="${esc(d.club.id)}">Leave</button>
       </div>`;
 }
@@ -5227,13 +5557,13 @@ function renderClubScreen(d, cm) {
 function clubMemberHTML(m, meUid) {
     const pct = Math.max(0, Math.min(100, Number(m.progress_pct) || 0));
     return `<div class="club-member${m.uid === meUid ? " me" : ""}" title="${esc(m.display_name || "")}${m.role === "host" ? " · host" : ""}">
-      <span class="cm-name">${esc(firstName(m.display_name))}${m.role === "host" ? " 👑" : ""}</span>
+      <span class="cm-name">${m.has_profile && m.uid !== meUid ? `<button type="button" class="linklike" data-reader="${esc(m.uid)}">${esc(firstName(m.display_name))}</button>` : esc(firstName(m.display_name))}${m.role === "host" ? " " + ico("crown") : ""}</span>
       <span class="cm-bar"><span class="cm-fill" style="width:${pct}%"></span></span>
       <span class="cm-pct">${pct}%</span>
     </div>`;
 }
-const CLUB_REACTS = ["❤️", "🤯", "😂", "😢", "👀"];
-function clubCommentHTML(c) {
+const CLUB_REACTS = ["❤", "🤯", "😂", "😢", "👀"];
+function clubCommentHTML(c, meUid) {
     const rx = c.reactions || { counts: {}, mine: [] };
     const bar = CLUB_REACTS.map((e) => {
         const n = rx.counts[e] || 0;
@@ -5241,6 +5571,7 @@ function clubCommentHTML(c) {
         return `<button type="button" class="cc-react${mine ? " on" : ""}" data-react="${e}" data-comment="${esc(c.id)}" title="React">${e}${n ? ` <span class="cc-n">${n}</span>` : ""}</button>`;
     }).join("");
     return `<div class="club-comment">
+      ${c.uid && c.uid !== meUid ? `<button type="button" class="icon-btn cc-more" data-cc-more="${esc(c.id)}" data-uid="${esc(c.uid)}" data-name="${esc(c.display_name)}" aria-label="Report or block" title="Report or block">${ico("dots")}</button>` : ""}
       <div class="cc-head"><strong>${esc(firstName(c.display_name))}</strong> <span class="muted">· ${c.pos_pct}%${c.label ? " · " + esc(c.label) : ""}</span></div>
       <p class="cc-body">${esc(c.body)}</p>
       <div class="cc-reacts">${bar}</div>
@@ -5252,11 +5583,17 @@ async function toggleReaction(commentId, emoji) {
     const { res } = await clubApi("/" + currentClubId + "/reactions", { method: "POST", body: JSON.stringify({ commentId, emoji }) });
     if (res.ok)
         await refreshClub(false);
+    else
+        toast("alert-triangle", "Couldn't save your reaction", "Try again in a moment.");
 }
 async function setClubProgress(pct) {
     if (!currentClubId)
         return;
-    await clubApi("/" + currentClubId + "/progress", { method: "PUT", body: JSON.stringify({ progressPct: pct }) });
+    const { res } = await clubApi("/" + currentClubId + "/progress", { method: "PUT", body: JSON.stringify({ progressPct: pct }) });
+    if (!res.ok) {
+        toast("alert-triangle", "Couldn't save your place", "Try again in a moment.");
+        return;
+    }
     await refreshClub(false); // server is forward-only; re-read reveals newly-unlocked comments
 }
 async function postClubComment() {
@@ -5267,11 +5604,12 @@ async function postClubComment() {
     const pct = Number($("#club-progress-range") ? $("#club-progress-range").value : 0) || 0;
     if (el)
         el.value = "";
-    const { res } = await clubApi("/" + currentClubId + "/comments", { method: "POST", body: JSON.stringify({ body: bodyText, posPct: pct }) });
+    const { res, data } = await clubApi("/" + currentClubId + "/comments", { method: "POST", body: JSON.stringify({ body: bodyText, posPct: pct }) });
     if (!res.ok) {
-        toast("⚠️", "Couldn't post", "Try again in a moment.");
-        if (el)
-            el.value = bodyText;
+        toast("alert-triangle", "Couldn't post", (res.status === 0 && data.error) || "Try again in a moment.");
+        const box = $("#club-comment-body"); // redrawn meanwhile, perhaps
+        if (box && !box.value)
+            box.value = bodyText;
         return;
     }
     await refreshClub(false);
@@ -5284,11 +5622,11 @@ async function postClubComment() {
 // synced library.
 // ---------------------------------------------------------------------------
 let communityCategory = "", communitySort = "top", communityHideRead = true, lastRecs = null, recsSignedIn = false, recsCapped = false;
-function recsApi(path, opts) { return apiFetch("/api/recs" + path, opts || {}); }
+function recsApi(path, opts) { return orOffline(apiFetch("/api/recs" + path, opts || {})); }
 function normStr(s) { return String(s || "").toLowerCase().replace(/\s+/g, " ").trim(); }
-// What the "hide" filter covers: books finished (a reread keeps that status)
-// and books already waiting on the want list — neither needs recommending.
-function recAlreadyKnown(b) { return b.status === "finished" || b.status === "want"; }
+// What the "hide" filter covers: books finished (being read again included) and
+// books already waiting on the want list — neither needs recommending.
+function recAlreadyKnown(b) { return hasFinished(b) || b.status === "want"; }
 // Matches the board against those books the way "You might also like" matches
 // the catalogue against the shelf: the title without its series tail or
 // subtitle, so a Goodreads import's "Dune (Dune, #1)" is still "Dune", an
@@ -5311,6 +5649,8 @@ async function renderCommunity() {
     if (lastRecs === null)
         body.innerHTML = `<p class="muted">Loading recommendations…</p>`;
     const { res, data } = await recsApi("");
+    if (!res.status && lastRecs !== null)
+        return; // offline: the board already on screen will do
     if (res.status === 503) {
         body.innerHTML = `<p class="empty">Recommendations aren't switched on yet — the sync worker needs its database enabled.</p>`;
         return;
@@ -5346,7 +5686,7 @@ function drawCommunity() {
         : (a, b) => (b.score - a.score) || (b.up - a.up) || (b.created_at || "").localeCompare(a.created_at || "");
     recs.sort(sortFn);
     const signInBanner = !recsSignedIn
-        ? `<div class="community-signin">👋 <button class="linklike" data-community-signin>Sign in</button> to vote and add your own recommendations.</div>`
+        ? `<div class="community-signin">${ico("hand-stop")} <button class="linklike" data-community-signin>Sign in</button> to vote and add your own recommendations.</div>`
         : "";
     const readNote = ((communityHideRead && hiddenRead)
         ? `<p class="community-readnote muted">${hiddenRead} book${hiddenRead === 1 ? "" : "s"} you've read or want to read ${hiddenRead === 1 ? "is" : "are"} hidden. <button class="linklike" data-community-showread>Show ${hiddenRead === 1 ? "it" : "them"}</button></p>`
@@ -5388,7 +5728,7 @@ function recCardHTML(r) {
     const coverUrl = safeCoverUrl(r.cover_url);
     const cover = coverUrl
         ? `<img class="rec-cover" src="${esc(coverUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-fallback="rec" />`
-        : `<div class="rec-cover rec-cover-ph">📖</div>`;
+        : `<div class="rec-cover rec-cover-ph">${ico("book")}</div>`;
     const worth = (up + down) ? Math.round((up / (up + down)) * 100) : 0;
     const verdict = (up + down) >= 2 ? `<span class="rec-verdict ${worth >= 60 ? "good" : worth <= 40 ? "meh" : ""}">${worth}% say worth reading</span>` : "";
     return `<article class="rec-card" data-rec="${esc(r.id)}">
@@ -5399,11 +5739,12 @@ function recCardHTML(r) {
           ${r.book_author ? `<span class="muted rec-author"> · ${esc(r.book_author)}</span>` : ""}
         </div>
         ${r.note ? `<p class="rec-note">${esc(r.note)}</p>` : ""}
-        <div class="rec-meta muted">Recommended by ${esc(firstName(r.created_name) || "a reader")}${r.mine ? " (you)" : ""} ${verdict}</div>
+        <div class="rec-meta muted">Recommended by ${r.has_profile && !r.mine ? `<button type="button" class="linklike" data-reader="${esc(r.created_by)}">${esc(firstName(r.created_name) || "a reader")}</button>` : esc(firstName(r.created_name) || "a reader")}${r.mine ? " (you)" : ""} ${verdict}</div>
         <div class="rec-vote">
-          <button type="button" class="rec-btn up${mine === 1 ? " on" : ""}" data-vote="1" title="Worth reading">👍 <span>${up}</span></button>
-          <button type="button" class="rec-btn down${mine === -1 ? " on" : ""}" data-vote="-1" title="Not worth it">👎 <span>${down}</span></button>
-          ${r.mine ? `<button type="button" class="rec-btn rec-del" data-rec-del title="Remove your recommendation">🗑</button>` : ""}
+          <button type="button" class="rec-btn up${mine === 1 ? " on" : ""}" data-vote="1" title="Worth reading">${ico("thumb-up")} <span>${up}</span></button>
+          <button type="button" class="rec-btn down${mine === -1 ? " on" : ""}" data-vote="-1" title="Not worth it">${ico("thumb-down")} <span>${down}</span></button>
+          ${r.mine ? `<button type="button" class="rec-btn rec-del" data-rec-del title="Remove your recommendation">${ico("trash")}</button>`
+        : `<button type="button" class="rec-btn rec-del" data-rec-more aria-label="Report or block" title="Report or block">${ico("dots")}</button>`}
         </div>
       </div>
     </article>`;
@@ -5426,11 +5767,12 @@ async function voteRec(id, vote) {
     if (!auth) {
         closeModals();
         openAuthGate("login");
-        toast("👤", "Sign in to vote", "Voting is tied to your account so everyone votes once.");
+        toast("user", "Sign in to vote", "Voting is tied to your account so everyone votes once.");
         return;
     }
     // Optimistic: flip the local vote + tallies, redraw, then reconcile with the server.
     const r = (lastRecs || []).find((x) => x.id === id);
+    const before = Object.assign({}, r);
     if (r) {
         const prev = r.myVote || 0;
         if (prev === 1)
@@ -5448,7 +5790,11 @@ async function voteRec(id, vote) {
     }
     const { res, data } = await recsApi("/" + id + "/vote", { method: "POST", body: JSON.stringify({ vote }) });
     if (!res.ok) {
-        toast("⚠️", "Couldn't record your vote", "Try again in a moment.");
+        toast("alert-triangle", "Couldn't record your vote", "Try again in a moment.");
+        if (r) {
+            Object.assign(r, before);
+            drawCommunity();
+        }
         await renderCommunity();
         return;
     }
@@ -5462,12 +5808,12 @@ async function deleteRec(id) {
         return;
     const { res } = await recsApi("/" + id + "/delete", { method: "POST", body: "{}" });
     if (!res.ok) {
-        toast("⚠️", "Couldn't remove it", "Try again in a moment.");
+        toast("alert-triangle", "Couldn't remove it", "Try again in a moment.");
         return;
     }
     lastRecs = (lastRecs || []).filter((r) => r.id !== id);
     drawCommunity();
-    toast("🗑", "Recommendation removed", "");
+    toast("trash", "Recommendation removed", "");
 }
 function populateRecCategoryDatalist() {
     const dl = $("#rec-category-list");
@@ -5480,13 +5826,13 @@ function populateRecCategoryDatalist() {
 }
 function openRecommendModal(prefill) {
     if (!syncEnabled()) {
-        toast("ℹ️", "Needs an account", "Recommendations sync through your account.");
+        toast("info-circle", "Needs an account", "Recommendations sync through your account.");
         return;
     }
     if (!auth) {
         closeModals();
         openAuthGate("login");
-        toast("👤", "Sign in first", "Recommending a book is tied to your account.");
+        toast("user", "Sign in first", "Recommending a book is tied to your account.");
         return;
     }
     populateRecCategoryDatalist();
@@ -5504,11 +5850,11 @@ async function submitRecommend() {
     const title = $("#rec-title").value.trim();
     const category = $("#rec-category").value.trim();
     if (!title) {
-        toast("✍️", "Add a title", "Which book are you recommending?");
+        toast("pencil", "Add a title", "Which book are you recommending?");
         return;
     }
     if (!category) {
-        toast("🏷️", "Pick a category", "Which shelf does it belong on?");
+        toast("tag", "Pick a category", "Which shelf does it belong on?");
         return;
     }
     let author = $("#rec-author").value.trim();
@@ -5523,20 +5869,609 @@ async function submitRecommend() {
             isbn = isbn || match.isbn || "";
         }
     }
-    const body = { bookTitle: title, bookAuthor: author, category, note: $("#rec-note").value.trim(), bookIsbn: isbn, coverUrl: cover, displayName: (auth && auth.user && auth.user.fullName) || "" };
+    const body = { bookTitle: title, bookAuthor: author, category, note: $("#rec-note").value.trim(), bookIsbn: isbn, coverUrl: cover, displayName: auth && auth.user ? firstName(auth.user.fullName) : "" };
     const { res } = await recsApi("", { method: "POST", body: JSON.stringify(body) });
     if (!res.ok) {
-        toast("⚠️", "Couldn't share it", "Try again in a moment.");
+        toast("alert-triangle", "Couldn't share it", "Try again in a moment.");
         return;
     }
     closeModals();
     // If the book is one the reader has finished, it's hidden from their own
     // board by default — say so, so a "successful but invisible" post isn't confusing.
     const hiddenFromMe = communityHideRead && recIsRead({ book_title: title, book_author: author, book_isbn: isbn }, readMatchers());
-    toast("🌟", "Recommendation shared", hiddenFromMe ? title + " — hidden on your board since it's already on your read or want-to-read list, but everyone else sees it" : title);
+    toast("speakerphone", "Recommendation shared", hiddenFromMe ? title + " — hidden on your board since it's already on your read or want-to-read list, but everyone else sees it" : title);
     // Stay put when recommending from a book page; refresh in place when on the board.
     if (activeView === "community")
         await renderCommunity();
+}
+// ---------------------------------------------------------------------------
+// Profile — the reader's own page, and other readers' (worker /api/profile)
+// ---------------------------------------------------------------------------
+// Private until its owner turns it on. Other readers get a snapshot built here
+// (profileCard) and nothing else: the server never looks inside the shelf. While
+// it's on, the snapshot follows the shelf by itself.
+const PROFILE_KEY = "enkelas-bookshelf-profile";
+const PENDING_READER_KEY = "enkelas-bookshelf-pendingreader";
+const FAVOURITES_MAX = 4;
+const NO_PREFS = { hidden: [], favourites: [], showReading: true, showStats: true };
+let myProfile = loadProfileCache();
+let profilesOff = false; // this server has no profiles yet
+let profileAnswered = false; // the server said what the profile is, "none yet" included
+let profileFailed = false;
+let profileLoadedAt = 0;
+let shelfReady = false; // this session's shelf has been compared with the account's
+let cardTimer = null;
+function profileOwner() { return auth && auth.user ? auth.user.id || auth.user.email : ""; }
+// `sent` is the last snapshot this device sent. The server may trim one (a title
+// with a link in it), so comparing with what came back would resend it forever.
+function loadProfileCache() {
+    try {
+        const c = JSON.parse(localStorage.getItem(PROFILE_KEY) || "null");
+        return c && c.owner && c.owner === profileOwner() ? c.profile : null;
+    }
+    catch (e) {
+        return null;
+    }
+}
+function lastSentCard() { try {
+    return JSON.parse(localStorage.getItem(PROFILE_KEY) || "null")?.sent || "";
+}
+catch (e) {
+    return "";
+} }
+function keepProfile(p, sent) {
+    myProfile = p;
+    try {
+        if (p)
+            localStorage.setItem(PROFILE_KEY, JSON.stringify({ owner: profileOwner(), profile: p, sent: p.isPublic ? (sent === undefined ? lastSentCard() : sent) : "" }));
+        else
+            localStorage.removeItem(PROFILE_KEY);
+    }
+    catch (e) { /* a full device: the page still works, it just refetches */ }
+}
+function redrawProfile() {
+    if (activeView === "profile")
+        renderProfile();
+    if (document.getElementById("bottom-nav"))
+        renderBottomNav(groupForView(activeView)?.group);
+}
+async function loadMyProfile(force = false) {
+    if (!syncEnabled() || !auth)
+        return;
+    if (!force && Date.now() - profileLoadedAt < 60000)
+        return;
+    profileLoadedAt = Date.now();
+    const owner = profileOwner();
+    try {
+        const { res, data } = await apiFetch("/api/profile", { method: "GET" });
+        if (owner !== profileOwner())
+            return; // someone else signed in meanwhile
+        profilesOff = res.status === 503;
+        if (res.ok && data) {
+            profileAnswered = true;
+            keepProfile(data.profile || null);
+        }
+        profileFailed = !res.ok && !profilesOff;
+    }
+    catch (e) {
+        profileFailed = true; /* offline: keep showing the copy from last time */
+    }
+    if (profileFailed)
+        profileLoadedAt = 0; // ask again on the next visit
+    redrawProfile();
+    scheduleCard();
+}
+/** Save part of the profile. Says why on failure; true when it's stored. */
+async function saveProfile(patch, quiet = false) {
+    const sent = patch.card ? JSON.stringify(patch.card) : undefined;
+    try {
+        const { res, data } = await apiFetch("/api/profile", { method: "PUT", body: JSON.stringify(Object.assign({ basePrefs: profileDefaults().prefs }, patch)) });
+        if (res.ok && data && data.profile) {
+            keepProfile(data.profile, sent);
+            redrawProfile();
+            return true;
+        }
+        // Another device changed what's shown first. Take that over, then send a card built from it.
+        if (res.status === 409 && data && data.profile) {
+            keepProfile(data.profile, "");
+            redrawProfile();
+            scheduleCard();
+        }
+        if (!quiet)
+            toast("alert-triangle", "Couldn't save your profile", (data && data.error) || "Try again in a moment.");
+    }
+    catch (e) {
+        if (!quiet)
+            toast("wifi-off", "Couldn't save your profile", "Check your connection and try again.");
+    }
+    return false;
+}
+function profileBook(b, progress) {
+    const out = { title: b.title, author: b.author || "", cover: safeCoverUrl(b.coverUrl) };
+    if (progress)
+        out.pct = b.totalPages ? Math.min(100, Math.round((currentPages(b) / b.totalPages) * 100)) : null;
+    return out;
+}
+/** The books on the profile's "currently reading", most recently read first. */
+function profileReading(books) {
+    const last = (b) => Math.max(new Date(b.startedAt || 0).getTime() || 0, ...currentLogs(b).map((l) => new Date(l.date).getTime() || 0));
+    return books.filter((b) => b.status === "reading").sort((a, b) => last(b) - last(a));
+}
+/** Everything other readers get to see, and the only place it's decided. */
+function profileCard(books, prefs, now = new Date()) {
+    const year = now.getFullYear();
+    const done = books.filter(hasFinished);
+    return {
+        reading: prefs.showReading ? profileReading(books).filter((b) => prefs.hidden.indexOf(b.id) < 0).slice(0, 12).map((b) => profileBook(b, true)) : [],
+        favourites: prefs.favourites.map((id) => books.find((b) => b.id === id)).filter((b) => !!b).slice(0, FAVOURITES_MAX).map((b) => profileBook(b, false)),
+        stats: prefs.showStats ? { read: done.length, year, readThisYear: done.filter((b) => b.finishedAt && new Date(b.finishedAt).getFullYear() === year).length } : null,
+    };
+}
+// The eReader commits once a minute, and every commit lands here; wait for a
+// pause, then send only if what others see has changed.
+function scheduleCard() {
+    if (!auth || !myProfile || !myProfile.isPublic || !shelfReady)
+        return;
+    clearTimeout(cardTimer);
+    cardTimer = setTimeout(() => {
+        if (!auth || !myProfile || !myProfile.isPublic || !shelfReady)
+            return;
+        const card = profileCard(state.books, myProfile.prefs);
+        if (JSON.stringify(card) !== lastSentCard())
+            saveProfile({ card }, true);
+    }, 5000);
+}
+// A picture someone else chose, so nothing but the JPEG data the server accepts.
+function safeAvatar(v) { const a = String(v || ""); return /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(a) ? a : ""; }
+function avatarHTML(p, cls = "") {
+    const src = safeAvatar(p.avatar);
+    if (src)
+        return `<img class="avatar ${cls}" src="${src}" alt="" />`;
+    const initial = Array.from(String(p.name || "?").trim())[0] || "?";
+    return `<span class="avatar avatar-ph ${cls}" style="--hue:${hashHue(p.name || "?")}" aria-hidden="true">${esc(initial.toUpperCase())}</span>`;
+}
+/** Any picture to a small square JPEG. Redrawing it also drops what a phone
+ * hides in a photo, like where it was taken. */
+async function makeAvatar(file) {
+    const img = await createImageBitmap(file, { imageOrientation: "from-image" }).catch(() => createImageBitmap(file));
+    const side = Math.min(img.width, img.height), size = 320;
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = size;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, size, size); // see-through parts would turn black
+    // Portraits keep the face: it's nearer the top than the middle.
+    ctx.drawImage(img, (img.width - side) / 2, img.height > img.width ? (img.height - side) / 3 : 0, side, side, 0, 0, size, size);
+    img.close();
+    for (const q of [0.85, 0.7, 0.5, 0.35]) {
+        const url = canvas.toDataURL("image/jpeg", q);
+        if (url.length < 90000)
+            return safeAvatar(url);
+    }
+    return "";
+}
+function profileDefaults() {
+    // First name only: the full one was given for the account, not for strangers.
+    return myProfile || { name: auth && auth.user ? firstName(auth.user.fullName) : "", bio: "", avatar: "", isPublic: false, hidden: false, card: null, prefs: NO_PREFS };
+}
+function renderProfile() {
+    const box = $("#profile-card");
+    if (!box)
+        return;
+    if (!syncEnabled() || !auth) {
+        box.innerHTML = `<h2 class="pf-solo">Profile</h2>`;
+        return;
+    }
+    const p = profileDefaults(), prefs = p.prefs;
+    // Not known yet isn't the same as none: calling a public profile private, or
+    // saving over it, would undo choices made on another device.
+    if (!myProfile && !profileAnswered && !profilesOff) {
+        box.innerHTML = `<div class="pf-top">${avatarHTML(p, "pf-avatar")}<div class="pf-id"><h2>${esc(p.name)}</h2>
+        ${profileFailed ? `<p class="muted">Couldn't load your profile. Nothing on it has changed.</p><button type="button" class="mini" data-pf="retry">${ico("refresh")} Try again</button>` : `<p class="muted">Loading your profile…</p>`}</div></div>`;
+        return;
+    }
+    const top = `<div class="pf-top">
+      ${avatarHTML(p, "pf-avatar")}
+      <div class="pf-id">
+        <h2>${esc(p.name)}</h2>
+        ${p.bio ? `<p class="pf-bio">${esc(p.bio)}</p>` : profilesOff ? "" : `<p class="muted">Add a picture and a line about what you like to read.</p>`}
+        ${profilesOff ? `<p class="muted">Profiles other readers can see aren't switched on yet.</p>` : `<button type="button" class="mini" data-pf="edit">${ico("pencil")} ${myProfile ? "Edit profile" : "Set up your profile"}</button>`}
+      </div>
+    </div>`;
+    const reading = profileReading(state.books);
+    const favs = prefs.favourites.map((id) => state.books.find((b) => b.id === id)).filter((b) => !!b);
+    const vis = p.hidden
+        ? `<div class="pf-vis warn"><div><strong>${ico("alert-triangle")} Hidden after reports from other readers</strong><p class="muted">Nobody can open it while it's being looked at. Check your picture and text against the <a href="./terms.html">community rules</a>.</p></div></div>`
+        : `<div class="pf-vis${p.isPublic ? " on" : ""}">
+        <div><strong id="pf-vis-label">${p.isPublic ? ico("world") + " Other readers can see your profile" : ico("lock") + " Only you can see your profile"}</strong>
+        <p class="muted">${p.isPublic ? "They open it from your name in Community and clubs, or with your link. Your notes, reviews and the rest of your shelf stay private." : "Turn this on to let other signed-in readers see your picture, what you're reading and your favourites."}</p></div>
+        <button type="button" class="switch" role="switch" aria-checked="${p.isPublic}" aria-labelledby="pf-vis-label" data-pf="visible"><span></span></button>
+      </div>
+      <div class="pf-links">
+        <button type="button" class="ghost" data-pf="preview">${ico("eye")} Preview</button>
+        ${p.isPublic ? `<button type="button" class="ghost" data-pf="share">${ico("link")} Share link</button>` : ""}
+      </div>`;
+    box.innerHTML = top + (profilesOff ? "" : `${vis}
+    <h3 class="pf-h">Currently reading</h3>
+    ${!prefs.showReading ? `<p class="muted">Left off your profile. You can turn it back on under Edit profile.</p>` : reading.length ? `<div class="pf-reading">${reading.map((b) => {
+        const off = prefs.hidden.indexOf(b.id) >= 0;
+        return `<div class="pf-row${off ? " off" : ""}">
+          ${coverHTML(b, "sm")}
+          <button type="button" class="pf-row-main" data-action="detail" data-id="${b.id}"><strong>${esc(b.title)}</strong><span class="muted">${esc(b.author) || "Unknown author"}</span></button>
+          <button type="button" class="mini" data-pf="toggle-book" data-id="${b.id}" aria-pressed="${!off}" aria-label="${off ? "Show" : "Hide"} ${esc(b.title)} on your profile">${off ? ico("eye-off") + " Hidden" : ico("eye") + " Shown"}</button>
+        </div>`;
+    }).join("")}</div>` : `<p class="muted">Nothing right now. A book shows up here when you start reading it.</p>`}
+    <h3 class="pf-h">Favourite books</h3>
+    <div class="pf-favs">${favs.map((b) => `<button type="button" class="pf-fav" data-action="detail" data-id="${b.id}" aria-label="${esc(b.title)}">${coverHTML(b)}</button>`).join("")}
+      <button type="button" class="pf-fav pf-fav-add" data-pf="favourites">${favs.length ? ico("pencil") + "<small>Change</small>" : ico("plus") + "<small>Pick up to " + FAVOURITES_MAX + "</small>"}</button></div>`);
+}
+// ---- editing ----
+let draftAvatar = "";
+function paintDraftAvatar() {
+    $("#pf-photo").innerHTML = avatarHTML({ name: $("#pf-name").value || "?", avatar: draftAvatar }, "pf-avatar");
+    $("#pf-photo-remove").hidden = !draftAvatar;
+}
+function openProfileModal() {
+    const p = profileDefaults();
+    draftAvatar = p.avatar;
+    $("#pf-name").value = p.name;
+    $("#pf-bio").value = p.bio;
+    $("#pf-show-reading").checked = p.prefs.showReading;
+    $("#pf-show-stats").checked = p.prefs.showStats;
+    paintDraftAvatar();
+    showModal("profile-modal");
+}
+/** The parts of a save that depend on what the reader chose to show. */
+function withPrefs(prefs, isPublic = !!(myProfile && myProfile.isPublic)) {
+    // No name yet means no profile yet; the first save has to create it.
+    const base = myProfile ? { prefs } : { name: profileDefaults().name, prefs };
+    return isPublic ? Object.assign(base, { card: profileCard(state.books, prefs) }) : base;
+}
+async function submitProfile(e) {
+    e.preventDefault();
+    const btn = $("#pf-save");
+    const prefs = Object.assign({}, profileDefaults().prefs, { showReading: $("#pf-show-reading").checked, showStats: $("#pf-show-stats").checked });
+    const patch = Object.assign(withPrefs(prefs), { name: $("#pf-name").value.trim(), bio: $("#pf-bio").value.trim() });
+    if (draftAvatar !== profileDefaults().avatar)
+        patch.avatar = draftAvatar;
+    btn.disabled = true;
+    const ok = await saveProfile(patch);
+    btn.disabled = false;
+    if (!ok)
+        return;
+    closeModals();
+    toast("user", "Profile saved", myProfile && myProfile.isPublic ? "Other readers see the new version." : "Only you can see it for now.");
+}
+async function setProfileVisible(on) {
+    // Going private needs nothing else, so nothing can get in its way.
+    const patch = on ? Object.assign(withPrefs(profileDefaults().prefs, true), { isPublic: true }) : { isPublic: false };
+    if (!(await saveProfile(patch)))
+        return;
+    toast(on ? "world" : "lock", on ? "Your profile is visible" : "Your profile is private", on ? "Other readers can open it from your name." : "It's been taken down for everyone else.");
+}
+function toggleProfileBook(id) {
+    const prefs = profileDefaults().prefs;
+    const hidden = prefs.hidden.indexOf(id) >= 0 ? prefs.hidden.filter((x) => x !== id) : prefs.hidden.concat(id);
+    // Books long gone from the list don't need remembering.
+    saveProfile(withPrefs(Object.assign({}, prefs, { hidden: hidden.filter((x) => state.books.some((b) => b.id === x)) })));
+}
+let favDraft = [];
+function openFavourites() {
+    favDraft = profileDefaults().prefs.favourites.filter((id) => state.books.some((b) => b.id === id));
+    $("#fav-search").value = "";
+    drawFavourites();
+    showModal("fav-modal");
+}
+function drawFavourites() {
+    const q = $("#fav-search").value.trim();
+    const books = state.books.filter((b) => hasFinished(b) && bookMatches(b, q))
+        .sort((a, b) => Number(favDraft.indexOf(b.id) >= 0) - Number(favDraft.indexOf(a.id) >= 0) || (Number(b.rating) || 0) - (Number(a.rating) || 0) || a.title.localeCompare(b.title));
+    $("#fav-count").textContent = favDraft.length + " of " + FAVOURITES_MAX + " picked";
+    $("#fav-list").innerHTML = books.slice(0, 60).map((b) => {
+        const on = favDraft.indexOf(b.id) >= 0;
+        return `<button type="button" class="fav-row${on ? " on" : ""}" data-fav="${b.id}" aria-pressed="${on}">${coverHTML(b, "sm")}<span class="pf-row-main"><strong>${esc(b.title)}</strong><span class="muted">${esc(b.author) || "Unknown author"}</span></span><span class="fav-tick">${ico("heart")}</span></button>`;
+    }).join("") || `<p class="empty">${q ? "No finished book matches that." : "Books you've finished show up here."}</p>`;
+}
+function pickFavourite(id) {
+    if (favDraft.indexOf(id) >= 0)
+        favDraft = favDraft.filter((x) => x !== id);
+    else if (favDraft.length >= FAVOURITES_MAX) {
+        toast("heart", "That's " + FAVOURITES_MAX + " already", "Tap one to take it off first.");
+        return;
+    }
+    else
+        favDraft.push(id);
+    const at = $("#fav-list").scrollTop;
+    drawFavourites();
+    $("#fav-list").scrollTop = at;
+}
+async function saveFavourites() {
+    if (await saveProfile(withPrefs(Object.assign({}, profileDefaults().prefs, { favourites: favDraft }))))
+        closeModals();
+}
+// ---- looking at someone else's ----
+let readerShown = null;
+function readerUrl(uid) { return /^https?:/.test(location.protocol) ? location.origin + location.pathname + "#reader/" + encodeURIComponent(uid) : ""; }
+async function openReader(uid) {
+    if (!uid || !syncEnabled())
+        return;
+    if (auth && auth.user && auth.user.id === uid) {
+        closeModals();
+        goToTab("profile");
+        return;
+    }
+    readerShown = null;
+    $("#reader-title").textContent = "Reader";
+    $("#reader-body").innerHTML = `<p class="muted">Loading…</p>`;
+    showModal("reader-modal");
+    let msg = "Couldn't load this profile. Check your connection.";
+    try {
+        const { res, data } = await apiFetch("/api/profiles/" + encodeURIComponent(uid), { method: "GET" });
+        if (res.ok && data && data.profile) {
+            drawReader(data.profile, data.recs || [], false);
+            return;
+        }
+        if (res.status === 404)
+            msg = "This profile isn't available. It may be private.";
+        if (res.status === 503)
+            msg = "Profiles aren't switched on yet.";
+    }
+    catch (e) { /* offline: the message above */ }
+    $("#reader-body").innerHTML = `<p class="empty">${msg}</p>`;
+}
+function previewReader() {
+    const p = profileDefaults();
+    drawReader({ uid: "", name: p.name, bio: p.bio, avatar: p.avatar, card: profileCard(state.books, p.prefs) }, [], true);
+    showModal("reader-modal");
+}
+function drawReader(p, recs, preview) {
+    const first = firstName(p.name), card = p.card || { reading: [], favourites: [], stats: null };
+    const fromRecs = recs.map((r) => ({ title: r.book_title || "", author: r.book_author || "", cover: r.cover_url || "" }));
+    const books = [...card.reading, ...card.favourites, ...fromRecs];
+    readerShown = { uid: p.uid, name: p.name, books };
+    const onShelf = shelfHasDoc(state.books);
+    const tile = (b, i, note = "") => {
+        const have = preview || onShelf({ title: b.title, author_name: b.author ? [b.author] : [] });
+        // Someone else's data: covers only from the usual hosts, and don't tell those hosts where from.
+        const cover = coverHTML({ title: b.title, coverUrl: safeCoverUrl(b.cover) }, "sm").replace("<img ", `<img referrerpolicy="no-referrer" `);
+        return `<div class="rd-book">${cover}
+        <div class="rd-book-main"><strong>${esc(b.title)}</strong><span class="muted">${esc(b.author) || "Unknown author"}</span>
+          ${b.pct != null ? `<div class="progress" role="img" aria-label="${b.pct}% read"><span style="width:${Math.max(0, Math.min(100, Number(b.pct) || 0))}%"></span></div>` : ""}
+          ${note ? `<p class="rd-note">${esc(note)}</p>` : ""}
+          ${preview ? "" : have ? `<span class="muted rd-have">${ico("check")} On your shelf</span>` : `<button type="button" class="mini" data-reader-want="${i}">${ico("plus")} Want to read</button>`}
+        </div></div>`;
+    };
+    const section = (title, list, from, notes = []) => list.length ? `<h4 class="pf-h">${title}</h4><div class="rd-books">${list.map((b, i) => tile(b, from + i, notes[i])).join("")}</div>` : "";
+    const st = card.stats;
+    $("#reader-title").textContent = preview ? "How others see you" : first + "'s profile";
+    $("#reader-body").innerHTML = `<div class="pf-top">${avatarHTML(p, "pf-avatar")}<div class="pf-id"><h3>${esc(p.name)}</h3>${p.bio ? `<p class="pf-bio">${esc(p.bio)}</p>` : ""}
+      ${st ? `<p class="muted">${num(st.read)} book${st.read === 1 ? "" : "s"} read · ${num(st.readThisYear)} in ${Number(st.year) || ""}</p>` : ""}</div></div>
+    ${section("Currently reading", card.reading, 0)}
+    ${section("Favourite books", card.favourites, card.reading.length)}
+    ${section("Recommends", fromRecs, card.reading.length + card.favourites.length, recs.map((r) => r.note || ""))}
+    ${books.length ? "" : `<p class="empty">${preview ? "Nothing to show yet. Start a book or pick some favourites." : esc(first) + " hasn't added any books here yet."}</p>`}
+    ${preview ? "" : `<div class="rd-foot"><button type="button" class="linklike" data-reader-act="report">Report</button><button type="button" class="linklike" data-reader-act="block">Block ${esc(first)}</button></div>`}`;
+    $("#reader-body").scrollTop = 0;
+}
+function wantFromReader(btn) {
+    const b = readerShown && readerShown.books[Number(btn.dataset.readerWant)];
+    if (!b)
+        return;
+    state.books.push(normalize({ books: [{ title: b.title, author: b.author, coverUrl: safeCoverUrl(b.cover), status: "want", addedAt: new Date().toISOString() }] }).books[0]);
+    commit();
+    btn.outerHTML = `<span class="muted rd-have">${ico("check")} On your shelf</span>`;
+    toast("books", "Added to Want to Read", b.title);
+}
+/** Report one thing somebody put up. `done` runs once it's sent. */
+async function sendReport(what, name, path, done) {
+    const reason = await askChoice(`Report this ${what}?`, "It's hidden for everyone once several readers report it, and it gets reviewed. " + firstName(name) + " isn't told who reported it.", [
+        { id: "harassment", label: "Harassment or threats" }, { id: "hate", label: "Hate speech" }, { id: "sexual", label: "Sexual content" },
+        { id: "violence", label: "Violence or self-harm" }, { id: "spam", label: "Spam or a scam" }, { id: "other", label: "Something else" }, { id: "", label: "Cancel", primary: true },
+    ]);
+    if (!reason)
+        return;
+    try {
+        const { res, data } = await apiFetch(path, { method: "POST", body: JSON.stringify({ reason }) });
+        if (res.ok) {
+            done();
+            toast("lifebuoy", "Thanks for telling us", "You can also block them so you never see their posts.");
+        }
+        else
+            toast("alert-triangle", "Couldn't send the report", (data && data.error) || "Try again in a moment.");
+    }
+    catch (e) {
+        toast("wifi-off", "Couldn't send the report", "Check your connection and try again.");
+    }
+}
+function reportReader() {
+    const who = readerShown;
+    if (who)
+        sendReport("profile", who.name, "/api/profiles/" + encodeURIComponent(who.uid) + "/report", closeModals);
+}
+/** The ⋯ on somebody's recommendation or club comment. */
+async function postMenu(what, uid, name, path, refresh) {
+    if (!auth) {
+        closeModals();
+        openAuthGate("login");
+        return;
+    }
+    const pick = await askChoice(firstName(name) + "'s " + what, "", [
+        { id: "report", label: "Report it" }, { id: "block", label: "Block " + firstName(name), detail: "You stop seeing each other's posts." }, { id: "", label: "Cancel", primary: true },
+    ]);
+    if (pick === "report")
+        await sendReport(what, name, path, refresh);
+    else if (pick === "block")
+        await blockPerson(uid, name, refresh);
+}
+async function setBlocked(uid, on) {
+    try {
+        const { res } = on ? await apiFetch("/api/blocks", { method: "POST", body: JSON.stringify({ uid }) }) : await apiFetch("/api/blocks/" + encodeURIComponent(uid), { method: "DELETE" });
+        if (!res.ok)
+            throw new Error("block");
+    }
+    catch (e) {
+        toast("alert-triangle", on ? "Couldn't block them" : "Couldn't unblock them", "Try again in a moment.");
+        return false;
+    }
+    if (activeView === "community")
+        renderCommunity();
+    else
+        lastRecs = null;
+    return true;
+}
+async function blockPerson(uid, name, done) {
+    if (!confirm(`Block ${firstName(name)}?\n\nWhile you're both signed in you won't see each other's posts, and neither can open the other's profile. They aren't told. The Community board itself can be read without an account.`))
+        return;
+    if (!(await setBlocked(uid, true)))
+        return;
+    done();
+    toastAction("ban", "Blocked " + firstName(name), "You can undo this later under Profile › Account.", "Undo", async () => { if (await setBlocked(uid, false))
+        done(); });
+}
+function blockReader() {
+    const who = readerShown;
+    if (who)
+        blockPerson(who.uid, who.name, closeModals);
+}
+async function renderBlocked() {
+    const box = $("#blocked-readers");
+    if (!box || !syncEnabled() || !auth)
+        return;
+    try {
+        const { res, data } = await apiFetch("/api/blocks", { method: "GET" });
+        const list = (res.ok && data && data.blocks) || [];
+        box.innerHTML = list.length ? `<h4>Blocked readers</h4>` + list.map((b) => `<div class="blk-row"><span>${esc(firstName(b.name || "A reader"))}</span><button type="button" class="mini" data-unblock="${esc(b.blocked_uid)}">Unblock</button></div>`).join("") : "";
+    }
+    catch (e) {
+        box.innerHTML = "";
+    }
+}
+// Links to a profile. Signed out, it waits for the sign-in like a club invite.
+function maybeReaderLink() {
+    const m = (location.hash || "").match(/^#reader\/([A-Za-z0-9-]{8,64})$/);
+    if (!m)
+        return false;
+    histCleanHash();
+    if (!syncEnabled())
+        return true;
+    if (auth)
+        openReader(m[1]);
+    else {
+        try {
+            localStorage.setItem(PENDING_READER_KEY, m[1]);
+        }
+        catch (e) { /* ignore */ }
+        toast("user", "Sign in to see this reader", "Profiles are only shown to people with an account.");
+    }
+    return true;
+}
+function maybePendingReader() {
+    let uid = null;
+    try {
+        uid = localStorage.getItem(PENDING_READER_KEY);
+        localStorage.removeItem(PENDING_READER_KEY);
+    }
+    catch (e) { /* ignore */ }
+    if (uid)
+        openReader(uid);
+}
+async function shareProfile() {
+    const uid = auth && auth.user && auth.user.id;
+    const url = uid ? readerUrl(uid) : "";
+    if (!url) {
+        toast("info-circle", "No link yet", "Sign out and in again, then try once more.");
+        return;
+    }
+    if (navigator.share) {
+        try {
+            await navigator.share({ title: profileDefaults().name + " on Bookshelf", url });
+            return;
+        }
+        catch (e) {
+            if (e && e.name === "AbortError")
+                return; /* fall through to the clipboard */
+        }
+    }
+    try {
+        await navigator.clipboard.writeText(url);
+        toast("copy", "Link copied", "Anyone with an account can open it.");
+    }
+    catch (e) {
+        toast("info-circle", "Your profile link", url);
+    }
+}
+function wireProfile() {
+    $("#profile-card").addEventListener("click", (e) => {
+        const b = e.target.closest("[data-pf]");
+        if (!b)
+            return;
+        const act = b.dataset.pf;
+        if (act === "retry") {
+            profileFailed = false;
+            renderProfile();
+            loadMyProfile(true);
+        }
+        else if (act === "edit")
+            openProfileModal();
+        else if (act === "visible")
+            setProfileVisible(b.getAttribute("aria-checked") !== "true");
+        else if (act === "preview")
+            previewReader();
+        else if (act === "share")
+            shareProfile();
+        else if (act === "favourites")
+            openFavourites();
+        else if (act === "toggle-book")
+            toggleProfileBook(b.dataset.id);
+    });
+    $("#profile-form").addEventListener("submit", submitProfile);
+    $("#pf-name").addEventListener("input", () => { if (!draftAvatar)
+        paintDraftAvatar(); });
+    $("#pf-photo-pick").addEventListener("click", () => $("#pf-photo-input").click());
+    $("#pf-photo-remove").addEventListener("click", () => { draftAvatar = ""; modalDirty = true; paintDraftAvatar(); });
+    $("#pf-photo-input").addEventListener("change", async (e) => {
+        const input = e.target, file = input.files && input.files[0];
+        input.value = "";
+        if (!file)
+            return;
+        try {
+            const made = await makeAvatar(file);
+            if (!made)
+                throw new Error("empty");
+            draftAvatar = made;
+            modalDirty = true;
+            paintDraftAvatar();
+        }
+        catch (err) {
+            toast("alert-triangle", "Couldn't use that picture", "Try a JPG or PNG photo.");
+        }
+    });
+    $("#fav-search").addEventListener("input", drawFavourites);
+    $("#fav-list").addEventListener("click", (e) => { const b = e.target.closest("[data-fav]"); if (b)
+        pickFavourite(b.dataset.fav); });
+    $("#fav-save").addEventListener("click", saveFavourites);
+    $("#blocked-readers").addEventListener("click", async (e) => {
+        const b = e.target.closest("[data-unblock]");
+        if (b && await setBlocked(b.dataset.unblock, false)) {
+            toast("hand-stop", "Unblocked", "You'll see their posts again.");
+            renderBlocked();
+        }
+    });
+    $("#reader-body").addEventListener("click", (e) => {
+        const want = e.target.closest("[data-reader-want]");
+        if (want) {
+            wantFromReader(want);
+            return;
+        }
+        const act = e.target.closest("[data-reader-act]")?.dataset.readerAct;
+        if (act === "report")
+            reportReader();
+        else if (act === "block")
+            blockReader();
+    });
+    // Names in Community and in clubs.
+    document.addEventListener("click", (e) => { const b = e.target.closest("[data-reader]"); if (b)
+        openReader(b.dataset.reader); });
 }
 // ---------------------------------------------------------------------------
 // PWA install prompt + first-run onboarding
@@ -5553,7 +6488,7 @@ function updateInstallUI() {
 }
 async function promptInstall() {
     if (!deferredInstallPrompt) {
-        toast("ℹ️", "Add to Home Screen", "Use your browser's Share menu → “Add to Home Screen.”");
+        toast("info-circle", "Add to Home Screen", "Use your browser's Share menu → “Add to Home Screen.”");
         return;
     }
     deferredInstallPrompt.prompt();
@@ -5564,11 +6499,16 @@ async function promptInstall() {
     deferredInstallPrompt = null;
     updateInstallUI();
 }
-const ONBOARD_KEY = "enkelas-onboarded";
+// Not the old "enkelas-onboarded": that was set for every signed-in reader the
+// moment the app opened, shelf empty or not, so nobody new ever saw the screen
+// and it can't tell who did.
+const ONBOARD_KEY = "enkelas-welcomed";
 function finishOnboarding() { try {
     localStorage.setItem(ONBOARD_KEY, "1");
 }
 catch (e) { /* ignore */ } }
+// Only once the shelf is known to be empty: with an account that means after its
+// copy has been fetched, not at launch while the books may still be on their way.
 function maybeShowOnboarding() {
     let done = false;
     try {
@@ -5577,34 +6517,38 @@ function maybeShowOnboarding() {
     catch (e) { /* ignore */ }
     if (done)
         return;
-    // Existing/returning users skip it: they already have books, or they're
-    // signed in and their library may still be syncing down.
-    if (state.books.length > 0 || (syncEnabled() && auth)) {
+    if (state.books.length > 0) {
         finishOnboarding();
         return;
     }
+    if ($$(".modal-backdrop").some((m) => !m.hidden))
+        return; // a club invite or a question got here first
+    finishOnboarding(); // seen is enough: closing it any way at all counts as an answer
     updateInstallUI();
     showModal("onboard-modal");
 }
 // ---------------------------------------------------------------------------
 // Toasts
 // ---------------------------------------------------------------------------
-function toast(emoji, title, sub, isBadge) {
+// A message about the dialog in front of you ("check the page number") goes over
+// it. One from before it opened stays underneath, out of the way of its buttons.
+function toastHost() { return $(openModals().length ? "#toast-stack-over" : "#toast-stack"); }
+function toast(icon, title, sub, isBadge) {
     const el = document.createElement("div");
     el.className = "toast" + (isBadge ? " badge-toast" : "");
-    el.innerHTML = `<span class="t-emoji">${emoji}</span><div><div class="t-title">${esc(title)}</div>${sub ? `<div class="t-sub">${esc(sub)}</div>` : ""}</div>`;
-    $("#toast-stack").appendChild(el);
+    el.innerHTML = `<span class="t-emoji">${ico(icon)}</span><div><div class="t-title">${esc(title)}</div>${sub ? `<div class="t-sub">${esc(sub)}</div>` : ""}</div>`;
+    toastHost().appendChild(el);
     setTimeout(() => { el.style.opacity = "0"; el.style.transform = "translateX(20px)"; el.style.transition = "all .3s"; }, isBadge ? 4200 : 2600);
     setTimeout(() => el.remove(), isBadge ? 4600 : 3000);
 }
 // A toast with one action, held long enough to reach for it.
-function toastAction(emoji, title, sub, label, fn) {
+function toastAction(icon, title, sub, label, fn) {
     const el = document.createElement("div");
     el.className = "toast toast-action";
-    el.innerHTML = `<span class="t-emoji">${emoji}</span><div><div class="t-title">${esc(title)}</div><div class="t-sub">${esc(sub)}</div></div><button type="button" class="t-btn">${esc(label)}</button>`;
+    el.innerHTML = `<span class="t-emoji">${ico(icon)}</span><div><div class="t-title">${esc(title)}</div><div class="t-sub">${esc(sub)}</div></div><button type="button" class="t-btn">${esc(label)}</button>`;
     const gone = () => { el.style.opacity = "0"; el.style.transition = "opacity .3s"; setTimeout(() => el.remove(), 300); };
     el.querySelector("button").addEventListener("click", () => { gone(); fn(); });
-    $("#toast-stack").appendChild(el);
+    toastHost().appendChild(el);
     setTimeout(gone, 12000);
 }
 // Put back the copy adoptServer set aside. It becomes the newest version, so the
@@ -5613,6 +6557,8 @@ function toastAction(emoji, title, sub, label, fn) {
 // What the kept copy is, in Settings' words; the time it was kept follows.
 function replacedLabel(r) {
     const n = r.books + " book" + (r.books === 1 ? "" : "s");
+    if (r.reason === "import")
+        return "The bookshelf a file replaced (" + n + ") was kept";
     if (r.reason === "restore")
         return "The bookshelf you replaced by restoring an earlier one (" + n + ") was kept";
     if (r.reason === "account")
@@ -5636,10 +6582,7 @@ function restoreReplaced(ask = true) {
     invalidateDerived();
     knownBadges = new Set(computeBadges().filter((b) => b.unlocked).map((b) => b.id));
     commit();
-    const sm = $("#settings-modal");
-    if (sm && !sm.hidden)
-        renderSettings();
-    toast("↩️", "Restored", "This device's earlier bookshelf is back.");
+    toast("arrow-back-up", "Restored", "This device's earlier bookshelf is back.");
 }
 // ---------------------------------------------------------------------------
 // Book modal (add / edit)
@@ -5674,9 +6617,15 @@ function openBookModal(opts) {
     $("#cover-candidates").innerHTML = "";
     setCoverPreview(book ? book.coverUrl : "");
     $$("input[name='f-status']").forEach((r) => (r.checked = r.value === status));
+    // Not something to add a book as, but a set-aside book has to be editable. A
+    // book being re-read was finished once, so it can't become one.
+    $("#f-status-dnf").hidden = !book || isRereading(book);
     toggleStatusFields(status);
-    $("#f-started").value = (book && book.startedAt) ? book.startedAt.slice(0, 10) : todayISODate();
-    $("#f-finished").value = (book && book.finishedAt) ? book.finishedAt.slice(0, 10) : todayISODate();
+    $("#f-started").value = (book && book.startedAt) ? localDay(new Date(book.startedAt)) : todayISODate();
+    // A re-read ends today, not on the day of the first read. A book finished on a
+    // day nobody knows stays that way: today would be a guess that gets saved.
+    $("#f-finished").value = !book || isRereading(book) ? todayISODate()
+        : book.finishedAt ? localDay(new Date(book.finishedAt)) : book.status === "finished" ? "" : todayISODate();
     modalRating = book && book.rating ? book.rating : 0;
     paintStars($("#f-stars"), modalRating);
     updatePagesLabel();
@@ -5706,7 +6655,7 @@ function renderTagHelpers() {
     const cols = allCollections();
     $("#collections-datalist").innerHTML = cols.map((t) => `<option value="${esc(t)}"></option>`).join("");
     const curC = parseList($("#f-collections").value).map((t) => t.toLowerCase());
-    $("#collection-suggest").innerHTML = cols.filter((t) => curC.indexOf(t.toLowerCase()) < 0).slice(0, 12).map((t) => `<span class="tag" data-add-collection="${esc(t)}">+ 📁 ${esc(t)}</span>`).join("");
+    $("#collection-suggest").innerHTML = cols.filter((t) => curC.indexOf(t.toLowerCase()) < 0).slice(0, 12).map((t) => `<span class="tag" data-add-collection="${esc(t)}">+ ${ico("folder")} ${esc(t)}</span>`).join("");
 }
 // Open Library "subjects" are noisy (bestseller lists, "large type", library
 // housekeeping). Keep the ones that read like genres, title-cased and deduped.
@@ -5742,7 +6691,7 @@ async function fetchGenresForForm(opts) {
     const title = $("#f-title").value.trim(), author = $("#f-author").value.trim(), isbn = $("#f-isbn").value.trim();
     if (!title && !isbn) {
         if (!opts.quiet)
-            toast("ℹ️", "Add a title first", "Then I can look up its genres.");
+            toast("info-circle", "Add a title first", "Then I can look up its genres.");
         return;
     }
     const btn = $("#btn-fetch-genres");
@@ -5771,7 +6720,7 @@ async function fetchGenresForForm(opts) {
             return; // modal moved on to another book
         if (!picks.length) {
             if (!opts.quiet)
-                toast("🔍", "No genres found", "Add a couple by hand below.");
+                toast("search", "No genres found", "Add a couple by hand below.");
             return;
         }
         const existing = parseList($("#f-tags").value);
@@ -5786,23 +6735,23 @@ async function fetchGenresForForm(opts) {
         $("#f-tags").value = merged.join(", ");
         renderTagHelpers();
         if (!opts.quiet)
-            toast("🏷️", "Genres added", picks.join(", "));
+            toast("tag", "Genres added", picks.join(", "));
     }
     catch (e) {
         if (!opts.quiet)
-            toast("⚠️", "Couldn't fetch genres", "Check your connection, or add them by hand.");
+            toast("alert-triangle", "Couldn't fetch genres", "Check your connection, or add them by hand.");
     }
     finally {
         if (btn && !opts.quiet) {
             btn.disabled = false;
-            btn.textContent = "✨ Fetch genres";
+            setLabel(btn, "sparkles", "Fetch genres");
         }
     }
 }
 async function handleFetch() {
     const title = $("#f-title").value.trim(), author = $("#f-author").value.trim(), isbn = $("#f-isbn").value.trim();
     if (!title && !isbn) {
-        toast("ℹ️", "Type a title first", "Then I can look up the cover.");
+        toast("info-circle", "Type a title first", "Then I can look up the cover.");
         return;
     }
     const btn = $("#btn-fetch");
@@ -5815,7 +6764,7 @@ async function handleFetch() {
             docs = await searchOpenLibrary(title, "", "");
         }
         if (!docs.length) {
-            toast("🔍", "No matches found", author ? "Double-check the author's spelling, or paste a cover URL." : "Try adding the author, or paste a cover URL.");
+            toast("search", "No matches found", author ? "Double-check the author's spelling, or paste a cover URL." : "Try adding the author, or paste a cover URL.");
             return;
         }
         // With an author given, only trust same-author results — a book with the
@@ -5827,7 +6776,7 @@ async function handleFetch() {
             }
             else {
                 renderCandidates(docs);
-                toast("🔍", "Couldn't confirm that author", `No “${title}” by ${author} in the catalogue — pick the right book below to fill its details, or leave what you typed.`);
+                toast("search", "Couldn't confirm that author", `No “${title}” by ${author} in the catalogue — pick the right book below to fill its details, or leave what you typed.`);
                 return; // leave the user's fields untouched rather than fill wrong data
             }
         }
@@ -5835,15 +6784,15 @@ async function handleFetch() {
         // leaving anything the user already typed untouched.
         renderCandidates(docs);
         applyDoc(docs[0], { overwrite: false });
-        toast("✨", "Found it!", docs.length > 1 ? "Not the one? Pick another below." : "Wrong cover or genres? Tweak them below.");
+        toast("sparkles", "Found it!", docs.length > 1 ? "Not the one? Pick another below." : "Wrong cover or genres? Tweak them below.");
     }
     catch (e) {
         console.warn(e);
-        toast("⚠️", "Lookup failed", "Check your connection, or paste a cover URL.");
+        toast("alert-triangle", "Lookup failed", "Check your connection, or paste a cover URL.");
     }
     finally {
         btn.disabled = false;
-        btn.textContent = "🔍 Auto-fetch details & cover";
+        setLabel(btn, "search", "Auto-fetch details & cover");
     }
 }
 // The most recent search results, kept so the candidate click handler can look
@@ -5915,7 +6864,7 @@ function renderCandidates(docs, selIdx) {
         const thumb = d.cover_i ? coverFromId(d.cover_i, "M") : (d.isbn && d.isbn[0] ? coverFromIsbn(d.isbn[0], "M") : "");
         const cov = thumb
             ? `<img src="${esc(thumb)}" alt="" loading="lazy" data-fallback="cand" />`
-            : `<span class="cand-noimg">📕</span>`;
+            : `<span class="cand-noimg">${ico("book-2")}</span>`;
         const bits = [d.author_name && d.author_name[0] ? esc(d.author_name[0]) : "Unknown author"];
         if (d.first_publish_year)
             bits.push(String(d.first_publish_year));
@@ -5932,12 +6881,14 @@ function renderCandidates(docs, selIdx) {
 function saveBookFromForm(e) {
     e.preventDefault();
     const id = $("#f-id").value;
-    const status = $$("input[name='f-status']").find((r) => r.checked).value;
     const existing = id ? state.books.find((b) => b.id === id) : null;
+    const picked = $$("input[name='f-status']").find((r) => r.checked);
+    const status = (picked ? picked.value : existing ? existing.status : "reading");
     const title = $("#f-title").value.trim();
     if (!title)
         return;
     const wasFinished = existing && existing.status === "finished";
+    const wasRereading = !!existing && isRereading(existing);
     const book = existing || { id: uid(), addedAt: new Date().toISOString(), logs: [], quotes: [], readCount: 1, finishHistory: [] };
     book.title = title;
     book.author = $("#f-author").value.trim();
@@ -5960,23 +6911,33 @@ function saveBookFromForm(e) {
     book.quotes = book.quotes || [];
     book.status = status;
     if (status === "reading") {
-        book.startedAt = $("#f-started").value ? new Date($("#f-started").value).toISOString() : new Date().toISOString();
+        // The field only holds a day. Left alone, keep the exact start: it's what
+        // tells this read's sessions from the last one's.
+        const day = $("#f-started").value;
+        book.startedAt = day ? pickedDay(day, book.startedAt, wasRereading) : new Date().toISOString();
     }
     else if (status === "want") {
         /* no dates */
     }
     else if (status === "finished") {
-        book.finishedAt = $("#f-finished").value ? new Date($("#f-finished").value).toISOString() : new Date().toISOString();
+        const day = $("#f-finished").value;
+        book.finishedAt = day ? pickedDay(day, book.finishedAt) : null;
         book.startedAt = book.startedAt || book.finishedAt;
         book.rating = modalRating || book.rating || null;
-        if (book.logs.length === 0 && book.totalPages > 0) {
+        if (book.logs.length === 0 && book.totalPages > 0 && book.finishedAt) {
             book.logs.push({ id: uid(), date: book.finishedAt, pages: book.totalPages, minutes: 0, mood: "", note: "Added as already read" });
         }
         if (!wasFinished) {
             book.finishHistory = book.finishHistory || [];
             book.finishHistory.push({ date: book.finishedAt, rating: book.rating || null });
             book.bookmark = null;
+            if (wasRereading)
+                book.readCount = (book.readCount || 1) + 1;
         }
+    }
+    else if (status === "dnf") {
+        book.finishedAt = book.finishedAt || new Date().toISOString();
+        book.bookmark = null;
     }
     if (!existing) {
         const key = (title + "|" + book.author).toLowerCase();
@@ -5990,7 +6951,7 @@ function saveBookFromForm(e) {
     checkNewBadges();
     if (status === "finished" && !wasFinished)
         confetti();
-    toast("✅", existing ? "Book updated" : "Book added", title);
+    toast("circle-check", existing ? "Book updated" : "Book added", title);
 }
 // ---------------------------------------------------------------------------
 // Log / finish / rate dialogs
@@ -6008,14 +6969,16 @@ function openLogModal(book, log) {
     // ask for the page you've reached and we work out the delta ourselves.
     $("#log-pages-label").textContent = isAudio ? "Minutes read this session *" : "Current page *";
     $("#log-pages").min = String(isAudio ? 1 : baseline + 1);
-    $("#log-pages").value = log ? String(isAudio ? log.pages : baseline + log.pages) : "";
+    // A bookmark further on than the last log is the latest place known: start from it.
+    const marked = !log && !isAudio && book.bookmark && Number(book.bookmark.page) > baseline ? book.bookmark.page : null;
+    $("#log-pages").value = log ? String(isAudio ? log.pages : baseline + log.pages) : marked ? String(marked) : "";
     $("#log-minutes").value = log && log.minutes ? String(log.minutes) : "";
     $("#log-note").value = log ? log.note : "";
     $("#log-when").value = log ? toLocalInput(log.date) : nowLocalInput();
     paintMood(log ? log.mood : "");
     updateLogPageHint();
     showModal("log-modal");
-    setTimeout(() => $("#log-pages").focus(), 50);
+    setTimeout(() => { $("#log-pages").focus(); $("#log-pages").select(); }, 50);
 }
 // Live helper under the page field: shows where you left off and the pages
 // this session works out to. Hidden entirely for audio books.
@@ -6042,7 +7005,7 @@ function updateLogPageHint() {
         if (delta > 0)
             msg += ` That's +${num(delta)} ${unitLabel(book)} this session.`;
         else {
-            msg += " ⚠️ Enter a page beyond where you left off.";
+            msg += " Enter a page beyond where you left off.";
             warn = true;
         }
     }
@@ -6067,7 +7030,7 @@ function saveLog(e) {
     const baseline = Number($("#log-baseline").value) || 0;
     const pages = isAudio ? entered : entered - baseline;
     if (!isAudio && pages < 1) {
-        toast("⚠️", "Check the page number", `You were already on page ${num(baseline)} — enter a higher page.`);
+        toast("alert-triangle", "Check the page number", `You were already on page ${num(baseline)} — enter a higher page.`);
         return;
     }
     const when = $("#log-when").value ? new Date($("#log-when").value).toISOString() : new Date().toISOString();
@@ -6075,6 +7038,11 @@ function saveLog(e) {
     const minutes = Number($("#log-minutes").value) || 0;
     const mood = $("#log-mood").value || "";
     const editId = $("#log-id").value;
+    // Yesterday evening's pages, logged after tapping "Read again" today, belong
+    // to this re-read: it began when they were read.
+    if (isRereading(book) && when < book.startedAt && new Date(when).getTime() > lastFinishTime(book)
+        && (!editId || currentLogs(book).some((x) => x.id === editId)))
+        book.startedAt = when;
     if (editId) {
         const lg = book.logs.find((x) => x.id === editId);
         if (lg) {
@@ -6092,44 +7060,68 @@ function saveLog(e) {
     closeModals();
     commit(); // already re-renders the open book page
     checkNewBadges();
-    toast(editId ? "✎" : "📖", editId ? "Log updated" : "Logged " + pages + " " + unitLabel(book), book.title);
+    toast(editId ? "pencil" : "book", editId ? "Log updated" : "Logged " + pages + " " + unitLabel(book), book.title);
 }
 let finishRating = 0;
-function openFinishModal(book) {
-    $("#finish-mode").value = "finish";
+// One dialog, two questions: "I finished it" (when, and how was it) and "rate
+// it", which only asks for the stars.
+function showFinishModal(book, mode, title, submit, rating) {
+    $("#finish-mode").value = mode;
+    $("#finish-modal-title").textContent = title;
+    $("#finish-submit").textContent = submit;
+    $("#finish-when").hidden = mode === "rate";
     $("#finish-book-id").value = book.id;
     $("#finish-book-name").textContent = book.title;
     $("#finish-date").value = todayISODate();
-    finishRating = book.rating || 0;
+    finishRating = rating;
     paintStars($("#finish-stars"), finishRating);
     showModal("finish-modal");
 }
-function openRereadModal(book) {
-    openFinishModal(book);
-    $("#finish-mode").value = "reread";
-    $("#finish-modal-title").textContent = "Finished a re-read";
-    finishRating = 0; // rate THIS read on its own
-    paintStars($("#finish-stars"), 0);
+function openFinishModal(book) {
+    if (isRereading(book))
+        showFinishModal(book, "finish", "Finished your re-read?", "Mark as finished", 0); // rate THIS read on its own
+    else
+        showFinishModal(book, "finish", "Finish this book", "Mark as finished", book.rating || 0);
 }
+function rateBook(book) { showFinishModal(book, "rate", "Rate this book", "Save rating", book.rating || 0); }
 function saveFinish(e) {
     e.preventDefault();
     const book = state.books.find((b) => b.id === $("#finish-book-id").value);
     if (!book)
         return;
-    const mode = $("#finish-mode").value || "finish";
-    const when = $("#finish-date").value ? new Date($("#finish-date").value).toISOString() : new Date().toISOString();
-    if (mode === "reread") {
+    if ($("#finish-mode").value === "rate") {
+        if (!finishRating) {
+            toast("star", "Tap a star first", "Then save your rating.");
+            return;
+        }
+        book.rating = finishRating;
+        closeModals();
+        commit();
+        checkNewBadges();
+        toast("star", "Rated " + fmtRating(finishRating) + "★", book.title);
+        return;
+    }
+    const day = $("#finish-date").value;
+    const when = day ? pickedDay(day) : new Date().toISOString();
+    if (isRereading(book)) {
+        // Only what was logged counts: the pages were all counted the first time.
+        // Nothing logged, or finished before it "began": this records a re-read that
+        // already happened, and the start was only ever the tap on "Read again".
+        const onlyRecorded = !currentLogs(book).length || startOfDay(new Date(book.startedAt)) > startOfDay(new Date(when));
         book.readCount = (book.readCount || 1) + 1;
+        book.status = "finished";
         book.finishedAt = when;
-        book.finishHistory = book.finishHistory || [];
+        if (onlyRecorded)
+            book.startedAt = null;
         book.finishHistory.push({ date: when, rating: finishRating || null });
         if (finishRating)
             book.rating = finishRating;
+        book.bookmark = null;
         closeModals();
         commit();
         checkNewBadges();
         confetti();
-        toast("🔁", "Re-read finished!", book.title + " · " + book.readCount + "× read");
+        toast("repeat", "Re-read finished!", book.title + " · " + book.readCount + "× read");
         return;
     }
     const wasFinished = book.status === "finished";
@@ -6150,17 +7142,7 @@ function saveFinish(e) {
     checkNewBadges();
     if (!wasFinished)
         confetti();
-    toast("🏁", "Finished!", book.title);
-}
-function rateBook(book) {
-    $("#finish-mode").value = "finish";
-    $("#finish-modal-title").textContent = "Rate this book";
-    $("#finish-book-id").value = book.id;
-    $("#finish-book-name").textContent = book.title;
-    $("#finish-date").value = (book.finishedAt || new Date().toISOString()).slice(0, 10);
-    finishRating = book.rating || 0;
-    paintStars($("#finish-stars"), finishRating);
-    showModal("finish-modal");
+    toast("flag", "Finished!", book.title);
 }
 // ---------------------------------------------------------------------------
 // Bookmark ("where I left off") + DNF-reason dialogs
@@ -6168,8 +7150,11 @@ function rateBook(book) {
 function openBookmarkModal(book) {
     $("#bm-book-id").value = book.id;
     $("#bm-book-name").textContent = book.title;
-    $("#bm-page").value = book.bookmark && book.bookmark.page ? String(book.bookmark.page) : "";
-    $("#bm-note").value = book.bookmark ? book.bookmark.note : "";
+    // Start from the current place: the bookmark, or the last logged page once that's past it.
+    const passed = bookmarkPassed(book), here = book.format === "audio" ? 0 : currentPages(book);
+    const page = book.bookmark && book.bookmark.page && !passed ? book.bookmark.page : here;
+    $("#bm-page").value = page ? String(page) : "";
+    $("#bm-note").value = book.bookmark && !passed ? book.bookmark.note : "";
     $("#bm-clear").hidden = !book.bookmark;
     showModal("bookmark-modal");
     setTimeout(() => $("#bm-note").focus(), 50);
@@ -6178,7 +7163,7 @@ function openLendModal(book) {
     $("#lend-book-id").value = book.id;
     $("#lend-book-name").textContent = book.title;
     $("#lend-name").value = book.lentTo || "";
-    $("#lend-date").value = new Date().toISOString().slice(0, 10);
+    $("#lend-date").value = todayISODate();
     showModal("lend-modal");
     setTimeout(() => $("#lend-name").focus(), 50);
 }
@@ -6194,7 +7179,7 @@ function saveLend(e) {
     book.lentAt = $("#lend-date").value ? new Date($("#lend-date").value + "T12:00:00").toISOString() : new Date().toISOString();
     closeModals();
     commit();
-    toast("📤", "Lent out", `“${book.title}” is with ${name} now`);
+    toast("book-upload", "Lent out", `“${book.title}” is with ${name} now`);
 }
 function saveBookmark(e) {
     e.preventDefault();
@@ -6210,7 +7195,22 @@ function saveBookmark(e) {
     book.bookmark = { page, note, date: new Date().toISOString() };
     closeModals();
     commit();
-    toast("🔖", "Bookmark saved", (page ? "p." + page + " · " : "") + book.title);
+    // Marking page 220 with 180 logged means 40 pages were read; offer to say so.
+    const ahead = page && book.format !== "audio" && book.status === "reading" ? page - currentPages(book) : 0;
+    if (ahead > 0) {
+        toastAction("bookmark", "Bookmark saved at p." + num(page), num(ahead) + " pages past your last log.", "Log them", () => {
+            const live = state.books.find((b) => b.id === book.id);
+            const pages = live && live.status === "reading" ? page - currentPages(live) : 0;
+            if (!live || pages < 1)
+                return;
+            live.logs.push({ id: uid(), date: new Date().toISOString(), pages, minutes: 0, mood: "", note: "" });
+            commit();
+            checkNewBadges();
+            toast("book", "Logged " + num(pages) + " " + unitLabel(live), live.title);
+        });
+    }
+    else
+        toast("bookmark", "Bookmark saved", (page ? "p." + page + " · " : "") + book.title);
 }
 function clearBookmark() {
     const book = state.books.find((b) => b.id === $("#bm-book-id").value);
@@ -6219,7 +7219,7 @@ function clearBookmark() {
     book.bookmark = null;
     closeModals();
     commit();
-    toast("🔖", "Bookmark cleared", book.title);
+    toast("bookmark", "Bookmark cleared", book.title);
 }
 function openDnfModal(book) {
     $("#dnf-book-id").value = book.id;
@@ -6239,7 +7239,7 @@ function saveDnf(e) {
     book.bookmark = null;
     closeModals();
     commit();
-    toast("🚧", "Did not finish", book.title);
+    toast("book-off", "Did not finish", book.title);
 }
 // ---------------------------------------------------------------------------
 // Reading-session timer
@@ -6271,7 +7271,7 @@ function runTimer(startAt) {
     if (timerInterval)
         clearInterval(timerInterval);
     timerStart = startAt;
-    $("#timer-btn").textContent = "⏹ Stop timer";
+    setLabel($("#timer-btn"), "player-stop", "Stop timer");
     $("#timer-read").hidden = false;
     paintTimer(); // show the right value at once — matters when resuming a session
     timerInterval = setInterval(paintTimer, 1000);
@@ -6291,8 +7291,7 @@ function resetTimer(clearSaved = true) {
         catch (e) { /* ignore */ }
     }
     const btn = $("#timer-btn"), read = $("#timer-read");
-    if (btn)
-        btn.textContent = "⏱ Start timer";
+    setLabel(btn, "stopwatch", "Start timer");
     if (read) {
         read.hidden = true;
         read.textContent = "00:00";
@@ -6516,14 +7515,14 @@ async function openScan(onDetect) {
         }
     }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        toast("⚠️", "No camera access", "Type the ISBN instead.");
+        toast("alert-triangle", "No camera access", "Type the ISBN instead.");
         return;
     }
     try {
         scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 1280 } } });
     }
     catch (e) {
-        toast("⚠️", "Camera blocked", "Allow camera access, or type the ISBN.");
+        toast("alert-triangle", "Camera blocked", "Allow camera access, or type the ISBN.");
         return;
     }
     const v = $("#scan-video");
@@ -6656,6 +7655,16 @@ function seriesMatches(a, b) {
         return false;
     return x === y || x.includes(y) || y.includes(x);
 }
+/** Two names for one book: the same title, or the same but for a subtitle only one of them has. */
+function sameTitle(a, b) {
+    const x = foldText(bareTitleOf(a)), y = foldText(bareTitleOf(b));
+    return !!x && (x === y || (x.includes(":") !== y.includes(":") && compareTitle(a) === compareTitle(b)));
+}
+/** The shelf book an ePub is, or "" when unsure: its sessions get logged there. */
+function epubMatch(title, author, books) {
+    const hit = author ? books.find((b) => b.author && sameTitle(b.title, title) && authorMatches(b.author, [author])) : undefined;
+    return hit ? hit.id : "";
+}
 const FORMAT_ARTICLED = { physical: "a physical copy", ebook: "an e-book", audio: "an audiobook" };
 function shelfVerdict(isbn, doc, series, books) {
     const digits = String(isbn || "").replace(/[^0-9Xx]/g, "").toUpperCase();
@@ -6691,25 +7700,25 @@ function shelfVerdict(isbn, doc, series, books) {
             ? `“${hit.title}” is at home — ${hit.location}.`
             : `“${hit.title}” is already on your shelf at home.`;
         if (hit.location)
-            notes.push({ id: "location", emoji: "📍", text: hit.location, tone: "neutral" });
+            notes.push({ id: "location", icon: "map-pin", text: hit.location, tone: "neutral" });
         // A copy in another format is a real reason to buy the paper one, so say
         // which format you have rather than a flat "you own this".
         if (hit.format && hit.format !== "physical") {
             notes.push({
-                id: "format", emoji: hit.format === "audio" ? "🎧" : "📱",
+                id: "format", icon: hit.format === "audio" ? "headphones" : "device-mobile",
                 text: `Your copy is ${FORMAT_ARTICLED[hit.format]} — this one isn't a duplicate if you want it on paper.`,
                 tone: "neutral",
             });
         }
         if (hit.lentTo) {
-            notes.push({ id: "lent", emoji: "📤", text: `It's with ${hit.lentTo} right now.`, tone: "warning" });
+            notes.push({ id: "lent", icon: "book-upload", text: `It's with ${hit.lentTo} right now.`, tone: "warning" });
         }
     }
     else if (hit) {
         outcome = "shelf";
         headline = shelfHeadline(hit.status);
         detail = shelfDetail(hit);
-        notes.push({ id: "not-owned", emoji: "🏠", text: "You don't have a copy at home.", tone: "neutral" });
+        notes.push({ id: "not-owned", icon: "home", text: "You don't have a copy at home.", tone: "neutral" });
     }
     else {
         outcome = "new";
@@ -6736,7 +7745,7 @@ function shelfHeadline(status) {
 }
 function shelfDetail(book) {
     const pct = book.totalPages > 0
-        ? Math.round(Math.min(1, Math.max(0, pagesRead(book) / book.totalPages)) * 100) : null;
+        ? Math.round(Math.min(1, Math.max(0, currentPages(book) / book.totalPages)) * 100) : null;
     switch (book.status) {
         case "want": return `“${book.title}” is on your list — you just don't have a copy.`;
         case "reading": return pct != null
@@ -6767,13 +7776,13 @@ function verdictSeriesNotes(seriesName, number, matched, books) {
     const ownedNumbers = inSeries.filter((b) => b.owned && b.seriesNumber != null)
         .map((b) => b.seriesNumber).sort((a, b) => a - b);
     const haveList = ownedNumbers.length ? ` — you own ${ownedNumbers.map((n) => "#" + n).join(", ")}` : "";
-    notes.push({ id: "series", emoji: "📚", text: `You have ${inSeries.length} from ${shown}${haveList}.`, tone: "neutral" });
+    notes.push({ id: "series", icon: "books", text: `You have ${inSeries.length} from ${shown}${haveList}.`, tone: "neutral" });
     if (number == null)
         return notes;
     // Already own this exact instalment — the single most useful thing to be told
     // while holding it.
     if (!(matched && matched.owned) && inSeries.some((b) => b.seriesNumber === number && b.owned)) {
-        notes.push({ id: "series-duplicate", emoji: "⚠️", text: `You already own #${number} of this series.`, tone: "warning" });
+        notes.push({ id: "series-duplicate", icon: "alert-triangle", text: `You already own #${number} of this series.`, tone: "warning" });
     }
     // The out-of-order warning. Only fires when the previous instalment is
     // actually on your shelves and unfinished — a series started in the middle
@@ -6781,10 +7790,10 @@ function verdictSeriesNotes(seriesName, number, matched, books) {
     const previous = number - 1;
     const before = previous >= 1 ? inSeries.find((b) => b.seriesNumber === previous) : undefined;
     if (before && before.status !== "finished") {
-        notes.push({ id: "series-gap", emoji: "↩️", text: `This is #${number} and you haven't read #${previous} yet.`, tone: "warning" });
+        notes.push({ id: "series-gap", icon: "arrow-back-up", text: `This is #${number} and you haven't read #${previous} yet.`, tone: "warning" });
     }
     else if (!inSeries.some((b) => b.seriesNumber === number)) {
-        notes.push({ id: "series-next", emoji: "🔢", text: `This is #${number}, which you don't have.`, tone: "good" });
+        notes.push({ id: "series-next", icon: "list-numbers", text: `This is #${number}, which you don't have.`, tone: "good" });
     }
     return notes;
 }
@@ -6802,12 +7811,12 @@ function verdictAuthorNotes(author, matched, books) {
         return [];
     const notes = [];
     const abandoned = theirs.filter((b) => b.status === "dnf");
-    const finished = theirs.filter((b) => b.status === "finished");
+    const finished = theirs.filter(hasFinished);
     if (abandoned.length >= 2) {
-        notes.push({ id: "author-dnf", emoji: "✋", text: `You've set aside ${abandoned.length} of their books unfinished.`, tone: "warning" });
+        notes.push({ id: "author-dnf", icon: "hand-stop", text: `You've set aside ${abandoned.length} of their books unfinished.`, tone: "warning" });
     }
     else if (abandoned.length === 1) {
-        notes.push({ id: "author-dnf", emoji: "✋", text: `You gave up on their “${abandoned[0].title}”.`, tone: "warning" });
+        notes.push({ id: "author-dnf", icon: "hand-stop", text: `You gave up on their “${abandoned[0].title}”.`, tone: "warning" });
     }
     if (finished.length) {
         const ratings = finished.map((b) => b.rating).filter((r) => r != null);
@@ -6816,11 +7825,11 @@ function verdictAuthorNotes(author, matched, books) {
             const average = Math.round((ratings.reduce((a, b) => a + b, 0) / ratings.length) * 10) / 10;
             text += `, ${average}★ on average`;
         }
-        notes.push({ id: "author-read", emoji: "✅", text: text + ".", tone: "good" });
+        notes.push({ id: "author-read", icon: "circle-check", text: text + ".", tone: "good" });
     }
     const waiting = theirs.filter((b) => b.status === "want");
     if (waiting.length) {
-        notes.push({ id: "author-want", emoji: "🔖", text: `${waiting.length} more by them ${waiting.length === 1 ? "is" : "are"} already on your want list.`, tone: "neutral" });
+        notes.push({ id: "author-want", icon: "bookmark", text: `${waiting.length} more by them ${waiting.length === 1 ? "is" : "are"} already on your want list.`, tone: "neutral" });
     }
     return notes;
 }
@@ -6831,32 +7840,32 @@ function verdictPileNotes(books) {
     const unread = books.filter((b) => b.owned && (b.status === "want" || b.status === "reading"));
     if (unread.length < 5)
         return [];
-    return [{ id: "pile", emoji: "📥", text: `${unread.length} books you own are still unread.`, tone: "neutral" }];
+    return [{ id: "pile", icon: "file-import", text: `${unread.length} books you own are still unread.`, tone: "neutral" }];
 }
 // (exposed as window.__checkScannedBook so it can be tested without a camera)
 // The verdict itself is shelfVerdict() above — pure, and shared in spirit with
 // the iOS core. This half is the lookup and the card.
 const VERDICT_CLASS = { owned: "have", shelf: "partial", new: "new" };
-const VERDICT_MARK = { owned: "✓", shelf: "📚", new: "🆕" };
+const VERDICT_MARK = { owned: "circle-check", shelf: "books", new: "sparkles" };
 const VERDICT_TAIL = { owned: " — no need to buy", shelf: " — but you don't own a copy", new: " — safe to buy" };
 function verdictHTML(v) {
-    const notes = v.notes.map((n) => `<li class="vn ${n.tone}"><span class="vn-emoji">${n.emoji}</span>${esc(n.text)}</li>`).join("");
+    const notes = v.notes.map((n) => `<li class="vn ${n.tone}"><span class="vn-emoji">${ico(n.icon)}</span>${esc(n.text)}</li>`).join("");
     const actions = [];
     if (v.matchedBookId)
         actions.push(`<button class="mini" data-action="detail" data-id="${esc(v.matchedBookId)}">Open book</button>`);
     if (v.outcome === "shelf")
-        actions.push(`<button class="mini" data-action="toggle-owned" data-id="${esc(v.matchedBookId)}">🏠 I own it now</button>`);
+        actions.push(`<button class="mini" data-action="toggle-owned" data-id="${esc(v.matchedBookId)}">${ico("home")} I own it now</button>`);
     // The series the verdict worked out travels with the button. It's what makes
     // the *next* scan in this series able to warn about reading order — worked out
     // once, from two lookups, and thrown away if it isn't carried here.
     if (v.outcome === "new") {
         actions.push(`<button class="mini" data-action="scan-add" data-isbn="${esc(v.isbn)}"`
             + ` data-title="${esc(v.title)}" data-series="${esc(v.seriesName)}"`
-            + ` data-series-num="${v.seriesNumber != null ? v.seriesNumber : ""}">＋ Add to Want to Read</button>`);
+            + ` data-series-num="${v.seriesNumber != null ? v.seriesNumber : ""}">${ico("plus")} Add to Want to Read</button>`);
     }
     actions.push(`<button class="mini" data-action="dismiss-check">Done</button>`);
     return `<div class="own-verdict ${VERDICT_CLASS[v.outcome]}">
-      <strong>${VERDICT_MARK[v.outcome]} ${esc(v.headline)}${VERDICT_TAIL[v.outcome]}</strong>
+      <strong>${ico(VERDICT_MARK[v.outcome])} ${esc(v.headline)}${VERDICT_TAIL[v.outcome]}</strong>
       <p>${esc(v.detail)}</p>
       ${notes ? `<ul class="verdict-notes">${notes}</ul>` : ""}
       <div class="own-verdict-actions">${actions.join("")}</div>
@@ -6954,17 +7963,25 @@ function stopSpineCamera() {
 }
 async function startSpineCamera() {
     spineStage("camera");
+    let stream;
     try {
-        spineStream = await navigator.mediaDevices.getUserMedia({
+        stream = await navigator.mediaDevices.getUserMedia({
             video: { facingMode: "environment", width: { ideal: 1920 }, height: { ideal: 1440 } },
             audio: false,
         });
     }
     catch (e) {
         spineStage("pick");
-        toast("📷", "No camera here", "Choose a photo from your library instead.");
+        toast("camera", "No camera here", "Choose a photo from your library instead.");
         return;
     }
+    // Closed, or on to something else, while the browser was asking.
+    if ($("#spine-modal").hidden || $("#spine-stage-camera").hidden) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+    }
+    stopSpineCamera();
+    spineStream = stream;
     const v = $("#spine-video");
     v.srcObject = spineStream;
     await v.play().catch(() => { });
@@ -6986,7 +8003,7 @@ function shootSpine() {
     const frame = $("#spine-frame");
     const image = { w: v.videoWidth, h: v.videoHeight };
     if (!image.w || !image.h) {
-        toast("📷", "Camera isn't ready", "Give it a second and try again.");
+        toast("camera", "Camera isn't ready", "Give it a second and try again.");
         return;
     }
     const shot = document.createElement("canvas");
@@ -7045,7 +8062,7 @@ async function loadSpineFile(file) {
         spineQuad = Spines.centredQuad(shot.width / shot.height);
     }
     catch (e) {
-        toast("🖼", "Couldn't open that picture", "Try a JPEG or PNG.");
+        toast("photo", "Couldn't open that picture", "Try a JPEG or PNG.");
         return;
     }
     spineStage("crop");
@@ -7150,19 +8167,19 @@ async function saveSpine() {
     const canvas = Spines.rectify(spineSource, spineQuad, out);
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82));
     if (!blob) {
-        toast("⚠️", "Couldn't save that", "Try capturing it again.");
+        toast("alert-triangle", "Couldn't save that", "Try capturing it again.");
         return;
     }
     try {
         await Spines.saveSpinePhoto(spineBookId, blob);
     }
     catch (e) {
-        toast("⚠️", "Couldn't store the photo", "This browser may be out of space for images.");
+        toast("alert-triangle", "Couldn't store the photo", "This browser may be out of space for images.");
         return;
     }
     closeModals();
     render();
-    toast("📚", "Spine saved", "Your shelf now shows the real book.");
+    toast("books", "Spine saved", "Your shelf now shows the real book.");
 }
 async function removeSpine() {
     await Spines.deleteSpinePhoto(spineBookId);
@@ -7233,7 +8250,7 @@ async function openShelfieModal() {
         await loadShelfie();
     }
     catch (e) {
-        toast("⚠️", "Shelf scanner unavailable", "Check your connection and try again.");
+        toast("alert-triangle", "Shelf scanner unavailable", "Check your connection and try again.");
         return;
     }
     shelfieSource = null;
@@ -7247,7 +8264,7 @@ async function loadShelfiePhoto(file) {
         shelfieSource = await decodeToCanvas(file);
     }
     catch (e) {
-        toast("🖼", "Couldn't open that picture", "Try a JPEG or PNG.");
+        toast("photo", "Couldn't open that picture", "Try a JPEG or PNG.");
         return;
     }
     $("#shelfie-stage-pick").hidden = true;
@@ -7320,16 +8337,16 @@ function renderShelfieRows() {
         return `<div class="shelfie-row ${r.decision === "skip" ? "skipped" : ""} ${dupe ? "dupe" : ""}" data-row="${i}">
         <img class="shelfie-crop" src="${r.cropUrl}" alt="Spine ${i + 1} from the photo" />
         <div class="shelfie-fields">
-          <input type="text" class="input" data-field="title" placeholder="Title on this spine" value="${esc((r.match && r.match.title) || r.text.title)}" />
-          <input type="text" class="input" data-field="author" placeholder="Author (optional)" value="${esc((r.match && (r.match.author_name || [])[0]) || r.text.author)}" />
+          <input type="text" class="input" data-field="title" placeholder="Title on this spine" value="${esc(r.text.title)}" />
+          <input type="text" class="input" data-field="author" placeholder="Author (optional)" value="${esc(r.text.author)}" />
           ${read ? `<p class="shelfie-read">${read}</p>` : ""}
           ${dupe ? `<p class="shelfie-note">You already have “${esc(dupe.title)}” — skip this one.</p>` : ""}
           ${r.match ? `<p class="shelfie-read">Catalogue: ${esc(r.match.title || "")}${r.match.first_publish_year ? " · " + r.match.first_publish_year : ""}${r.match.number_of_pages_median ? " · " + r.match.number_of_pages_median + " pages" : ""}</p>` : ""}
         </div>
         <div class="shelfie-row-actions">
-          <button type="button" class="mini" data-row-action="lookup">🔍 Find</button>
-          <button type="button" class="mini" data-row-action="keep">${r.decision === "keep" ? "✓ Keeping" : "Keep"}</button>
-          <button type="button" class="mini" data-row-action="skip">${r.decision === "skip" ? "Thrown away" : "🗑 Throw away"}</button>
+          <button type="button" class="mini" data-row-action="lookup">${ico("search")} Find</button>
+          <button type="button" class="mini" data-row-action="keep">${r.decision === "keep" ? ico("check") + " Keeping" : "Keep"}</button>
+          <button type="button" class="mini" data-row-action="skip">${r.decision === "skip" ? "Thrown away" : ico("trash") + " Throw away"}</button>
         </div>
       </div>`;
     }).join("");
@@ -7357,6 +8374,10 @@ function harvestShelfieFields() {
             usefulLines: Array.from(new Set([...r.text.usefulLines, ...typed])),
             title, author,
         };
+        // Corrected into another book: the match's cover, pages and ISBN aren't its.
+        const by = (r.match && r.match.author_name) || [];
+        if (r.match && !(sameTitle(r.match.title, title) && (!by.length || authorMatches(author, by))))
+            r.match = null;
         const existing = Shelfie.existingBookMatching(r, state.books);
         r.duplicateOfId = existing ? existing.id : null;
     });
@@ -7367,18 +8388,20 @@ async function lookupShelfieRow(index) {
         return;
     const query = Shelfie.spineQuery(r.text);
     if (!query) {
-        toast("🔍", "Nothing to look up", "Type what's printed on the spine first.");
+        toast("search", "Nothing to look up", "Type what's printed on the spine first.");
         return;
     }
     try {
         const docs = await searchOpenLibrary(r.text.title, r.text.author, "");
         r.match = docs[0] || null;
         if (!r.match) {
-            toast("🔍", "No match", "Check the spelling, or keep it as you typed it.");
+            toast("search", "No match", "Check the spelling, or keep it as you typed it.");
         }
+        else
+            r.text = Object.assign({}, r.text, { title: r.match.title || r.text.title, author: (r.match.author_name || [])[0] || r.text.author });
     }
     catch (e) {
-        toast("⚠️", "Lookup failed", "Check your connection — you can still add it as typed.");
+        toast("alert-triangle", "Lookup failed", "Check your connection — you can still add it as typed.");
         return;
     }
     // Now the catalogue has named it, ask again — it may know the book by a title
@@ -7397,7 +8420,7 @@ function importShelfie() {
     if (dupes && !confirm(`${dupes} of these ${dupes === 1 ? "is" : "are"} already on your shelf. Add ${dupes === 1 ? "it" : "them"} anyway?`))
         return;
     if (!keeping.length) {
-        toast("ℹ️", "Nothing kept yet", "Name a spine and press Keep, then add them.");
+        toast("info-circle", "Nothing kept yet", "Name a spine and press Keep, then add them.");
         return;
     }
     const now = new Date().toISOString();
@@ -7406,8 +8429,8 @@ function importShelfie() {
         const isbn = doc && doc.isbn ? doc.isbn[0] : "";
         state.books.push({
             id: uid(),
-            title: (doc && doc.title) || r.text.title,
-            author: (doc && (doc.author_name || [])[0]) || r.text.author,
+            title: r.text.title,
+            author: r.text.author,
             totalPages: (doc && doc.number_of_pages_median) || 0,
             coverUrl: doc && doc.cover_i ? `https://covers.openlibrary.org/b/id/${doc.cover_i}-L.jpg` : (isbn ? coverFromIsbn(isbn) : ""),
             isbn, review: "", description: "",
@@ -7427,7 +8450,7 @@ function importShelfie() {
     commit();
     knownBadges = new Set(computeBadges().filter((b) => b.unlocked).map((b) => b.id));
     closeModals();
-    toast("📚", "Shelf added", `${keeping.length} book${keeping.length === 1 ? "" : "s"} from the photo`);
+    toast("books", "Shelf added", `${keeping.length} book${keeping.length === 1 ? "" : "s"} from the photo`);
     backfillCovers(true);
 }
 function wireShelfieModal() {
@@ -7503,7 +8526,119 @@ function wireStars(container, onSet) {
 // ---------------------------------------------------------------------------
 // Modal plumbing
 // ---------------------------------------------------------------------------
-function showModal(id) { $("#" + id).hidden = false; }
+function showModal(id) {
+    // Some open over another dialog and hand back to it: the scanner over a
+    // half-filled form, a reader's profile over the club they were tapped in.
+    if (OVER_MODALS.indexOf(id) < 0)
+        modalDirty = false;
+    $("#" + id).hidden = false;
+}
+// Something was typed into the open form, so leaving it by accident would lose
+// work. Set by real input only; the app filling fields in by itself doesn't count.
+let modalDirty = false;
+const OVER_MODALS = ["scan-modal", "reader-modal"];
+const TYPED_FORMS = "#book-form, #profile-form, #log-form, #recommend-form, #lend-form, #bookmark-form, #dnf-form";
+function openModals() { return $$(".modal-backdrop").filter((m) => !m.hidden); }
+/** Leave the open dialog the way a stray tap, Escape or Back does: ask before
+ * throwing typed text away. false = the reader chose to stay. */
+function dismissModals() {
+    const over = openModals().length > 1 ? OVER_MODALS.map((id) => $("#" + id)).find((m) => !m.hidden) : null;
+    if (over) {
+        if (over.id === "scan-modal")
+            stopScan();
+        over.hidden = true;
+        return true;
+    }
+    if (modalDirty && !confirm("Discard what you typed?"))
+        return false;
+    closeModals();
+    return true;
+}
+// ---- Back closes what's on top ----------------------------------------------
+// On a phone, Back means "close this". A dialog, the eReader and Wrapped are not
+// pages, so while any of them is open there is one extra history entry (a
+// "layer") for Back to use up. They're opened and closed from many places, so
+// this watches their `hidden` attribute instead of hooking every one of those.
+let layerPushed = false, layerPopping = false;
+function layerOpen() {
+    return openModals().length > 0 || ["reader-overlay", "wrapped"].some((id) => { const el = document.getElementById(id); return !!el && !el.hidden; });
+}
+function syncLayer() {
+    if (layerPopping)
+        return; // our own history.back() is still on its way; popstate calls again
+    const open = layerOpen();
+    if (open && !layerPushed) {
+        try {
+            history.pushState(Object.assign({}, histState(), { layer: true }), "");
+            layerPushed = true;
+        }
+        catch (e) { /* sandboxed */ }
+    }
+    else if (!open && layerPushed) {
+        layerPushed = false;
+        const st = histState();
+        if (st && st.layer) {
+            layerPopping = true;
+            history.back();
+        }
+    }
+}
+function setupLayerHistory() {
+    // A reload with a dialog open leaves its entry on top, with no dialog to close.
+    const st = histState();
+    if (st && st.layer) {
+        try {
+            history.replaceState(Object.assign({}, st, { layer: false }), "");
+        }
+        catch (e) { /* sandboxed */ }
+    }
+    const watch = new MutationObserver(syncLayer);
+    $$(".modal-backdrop, #reader-overlay, #wrapped").forEach((el) => watch.observe(el, { attributes: true, attributeFilter: ["hidden"] }));
+}
+/** Close whatever is on top. Nothing happens for a question that needs an answer. */
+function closeTopLayer() {
+    const modals = openModals();
+    if (modals.some((m) => m.hasAttribute("data-locked")))
+        return;
+    const wrapped = document.getElementById("wrapped");
+    if (wrapped && !wrapped.hidden) {
+        if (Wrapped)
+            Wrapped.closeWrapped();
+        return;
+    }
+    if (modals.length) {
+        dismissModals();
+        return;
+    }
+    if (Reader)
+        Reader.EReader.back();
+}
+function onPopState() {
+    if (layerPopping) {
+        layerPopping = false;
+        syncLayer();
+        return;
+    }
+    if (layerOpen()) {
+        layerPushed = false; // Back just used it up
+        closeTopLayer();
+        syncLayer(); // still open (the reader chose to stay, or the eReader closed only its drawer): put it back
+        return;
+    }
+    const st = histState();
+    if (st && st.layer) {
+        history.back();
+        return;
+    } // a leftover entry of a dialog long gone
+    if (maybeReaderLink())
+        return;
+    const m = (location.hash || "").match(/^#book\/(.+)$/);
+    const b = m && state.books.find((x) => x.id === decodeURIComponent(m[1]));
+    if (b)
+        openBookPage(b, { push: false });
+    else
+        closeBookPage();
+}
 let choiceQueue = Promise.resolve();
 /**
  * Ask with explicit, labelled answers — for anything that overwrites a shelf.
@@ -7540,10 +8675,10 @@ function closeModals() {
     stopSpineCamera();
     resetTimer(false); // keep a running session alive so it can resume on reopen
     stopClubPoll(); // also closes any open club WebSocket
+    modalDirty = false;
     // A locked modal is a question the app is waiting on (askChoice); closing it
     // from under the await would leave that sync hanging. Only an answer closes it.
     $$(".modal-backdrop:not([data-locked])").forEach((m) => (m.hidden = true));
-    $("#finish-modal-title").textContent = "Finish this book";
     // Don't leave a typed password (or a revealed one) behind in a hidden modal.
     ["#auth-form", "#reset-set-form", "#password-form"].forEach(clearPasswordFields);
 }
@@ -7559,7 +8694,7 @@ function downloadBlob(text, filename) {
 function exportJSON() {
     downloadBlob(JSON.stringify(state, null, 2), "enkelas-bookshelf.json");
     markExported();
-    toast("⬇️", "Exported", "enkelas-bookshelf.json downloaded");
+    toast("download", "Exported", "enkelas-bookshelf.json downloaded");
 }
 // Base64 helpers for bundling ePub bytes into the "export everything" file.
 function bufToB64(buf) {
@@ -7600,16 +8735,31 @@ async function exportEverything() {
         bundle.epubs = recs.map((r) => Object.assign({}, r, { data: bufToB64(r.data) }));
         downloadBlob(JSON.stringify(bundle), "enkelas-bookshelf-full.json");
         markExported();
-        toast("📦", "Everything exported", state.books.length + " books" + (bundle.epubs.length ? " + " + bundle.epubs.length + " ePub" + (bundle.epubs.length === 1 ? "" : "s") : ""));
+        toast("package", "Everything exported", state.books.length + " books" + (bundle.epubs.length ? " + " + bundle.epubs.length + " ePub" + (bundle.epubs.length === 1 ? "" : "s") : ""));
     }
     catch (e) {
         console.warn(e);
-        toast("⚠️", "Export failed", "Try the plain backup instead.");
+        toast("alert-triangle", "Export failed", "Try the plain backup instead.");
     }
     if (btn) {
         btn.disabled = false;
-        btn.textContent = "📦 Export everything";
+        setLabel(btn, "package", "Export everything");
     }
+}
+/** The bookshelf in a parsed file (either kind of backup), or null if it holds something else. */
+function shelfInFile(data) {
+    const shelf = data && data.kind === "enkelas-full-backup" ? data.state : data;
+    return shelf && Array.isArray(shelf.books) ? normalize(shelf) : null;
+}
+/** Before a file's shelf takes over: say what it replaces, and keep that. */
+function confirmReplace(next) {
+    if (!state.books.length)
+        return true;
+    const pl = (n) => n + " book" + (n === 1 ? "" : "s");
+    if (!confirm(`Replace your ${pl(state.books.length)} with the ${pl(next.books.length)} in this file?\n\n${syncEnabled() && auth ? "Your account changes too. " : ""}The one you have now is kept on this device, so you can switch back.`))
+        return false;
+    return keepAside("import", state, auth ? auth.user : null)
+        || confirm("There's no room on this device to keep the bookshelf you have now.\n\nReplace it anyway? This can't be undone.");
 }
 function importJSON(file) {
     const reader = new FileReader();
@@ -7617,7 +8767,15 @@ function importJSON(file) {
         try {
             const data = JSON.parse(reader.result);
             const isFull = data && data.kind === "enkelas-full-backup";
-            state = normalize(isFull ? data.state : data);
+            const next = shelfInFile(data);
+            if (!next) {
+                toast("alert-triangle", "That isn't a bookshelf backup", "Nothing was changed. Pick a file you exported from here.");
+                return;
+            }
+            const had = state.books.length;
+            if (!confirmReplace(next))
+                return;
+            state = next;
             invalidateDerived();
             knownBadges = new Set();
             commit();
@@ -7641,41 +8799,62 @@ function importJSON(file) {
                 catch (e2) { /* ignore */ }
                 applyTheme(th);
             }
-            toast("⬆️", "Imported", state.books.length + " books loaded" + epubNote);
+            const loaded = state.books.length + " books loaded" + epubNote;
+            const kept = ownReplaced();
+            if (had && kept && kept.reason === "import" && kept.books === had)
+                toastAction("upload", "Imported", loaded, "Undo", () => restoreReplaced(false));
+            else
+                toast("upload", "Imported", loaded);
         }
         catch (e) {
-            toast("⚠️", "Import failed", "That file isn't valid bookshelf JSON.");
+            toast("alert-triangle", "Import failed", "That file isn't valid bookshelf JSON.");
         }
     };
     reader.readAsText(file);
 }
 async function connectFile() {
     if (!supportsFS) {
-        toast("ℹ️", "Use Export / Import", "This browser can't link a file directly. Your data is saved in-browser.");
+        toast("info-circle", "Use Export / Import", "This browser can't link a file directly. Your data is saved in-browser.");
         return;
     }
     try {
         const [handle] = await window.showOpenFilePicker({ types: [{ description: "JSON", accept: { "application/json": [".json"] } }], multiple: false })
             .catch(async () => { const h = await window.showSaveFilePicker({ suggestedName: "bookshelf.json", types: [{ description: "JSON", accept: { "application/json": [".json"] } }] }); return [h]; });
-        fileHandle = handle;
         const text = await (await handle.getFile()).text();
+        let next = null;
         if (text.trim()) {
             try {
-                state = normalize(JSON.parse(text));
-                invalidateDerived();
-                knownBadges = new Set();
+                next = shelfInFile(JSON.parse(text));
             }
-            catch (e) { /* keep */ }
+            catch (e) { /* not JSON at all */ }
+            // Linking saves over the file, so somebody's other file would be lost too.
+            if (!next) {
+                toast("alert-triangle", "That isn't a bookshelf file", "Nothing was changed. Pick a bookshelf backup or an empty file.");
+                return;
+            }
+            if (sameShelf(state, next))
+                next = null;
+            else if (!confirmReplace(next))
+                return;
         }
-        await persist();
-        render();
+        fileHandle = handle;
+        if (next) {
+            state = next;
+            invalidateDerived();
+            knownBadges = new Set();
+            commit();
+        }
+        else {
+            await persist();
+            render();
+        }
         knownBadges = new Set(computeBadges().filter((b) => b.unlocked).map((b) => b.id));
-        toast("🔗", "File connected", "Changes now save to your JSON file.");
+        toast("link", "File connected", "Changes now save to your JSON file.");
     }
     catch (e) {
         if (e && e.name !== "AbortError") {
             console.warn(e);
-            toast("⚠️", "Couldn't connect file", "");
+            toast("alert-triangle", "Couldn't connect file", "");
         }
     }
 }
@@ -7735,7 +8914,7 @@ function importGoodreads(file) {
         try {
             const text = String(reader.result || "");
             if (text.slice(0, 2) === "PK" && text.indexOf("\u0000") >= 0) {
-                toast("⚠️", "That's not a CSV", "Looks like a Numbers/Excel file. In Numbers: File → Export To → CSV, then import that.");
+                toast("alert-triangle", "That's not a CSV", "Looks like a Numbers/Excel file. In Numbers: File → Export To → CSV, then import that.");
                 return;
             }
             const rows = parseCSV(text);
@@ -7753,7 +8932,7 @@ function importGoodreads(file) {
                 return v.trim();
             };
             const existing = new Set(state.books.map((b) => (b.title + "|" + b.author).toLowerCase()));
-            let added = 0;
+            const found = [];
             for (let r = 1; r < rows.length; r++) {
                 const row = rows[r];
                 if (!row || row[cTitle] == null)
@@ -7784,7 +8963,9 @@ function importGoodreads(file) {
                 // No "Date Read" in Goodreads means we genuinely don't know WHEN it
                 // was read: leave finishedAt empty rather than stamping today, which
                 // would count an old book toward this year's goals.
-                const finishedAt = status === "finished" && dateRead ? new Date(dateRead).toISOString() : null;
+                // A date a spreadsheet rewrote (25/05/2023) can't be read either.
+                const readOn = new Date(dateRead || NaN);
+                const finishedAt = status === "finished" && !isNaN(readOn.getTime()) ? readOn.toISOString() : null;
                 const book = {
                     id: uid(), title, author, totalPages: pages, coverUrl: isbn ? coverFromIsbn(isbn) : "", isbn,
                     review, description: "", tags, collections: [], format: "physical",
@@ -7794,19 +8975,20 @@ function importGoodreads(file) {
                 };
                 if (status === "finished" && pages > 0 && finishedAt)
                     book.logs.push({ id: uid(), date: finishedAt, pages, minutes: 0, mood: "", note: "Imported from Goodreads" });
-                state.books.push(book);
-                added++;
+                found.push(book);
             }
+            const added = found.length;
+            state.books.push(...found);
             knownBadges = new Set();
             commit();
             knownBadges = new Set(computeBadges().filter((b) => b.unlocked).map((b) => b.id));
-            toast("📥", "Goodreads import", added + " book" + (added === 1 ? "" : "s") + " added");
+            toast("file-import", "Goodreads import", added + " book" + (added === 1 ? "" : "s") + " added");
             if (added)
                 backfillCovers(true);
         }
         catch (e) {
             console.warn(e);
-            toast("⚠️", "Import failed", "That doesn't look like a Goodreads CSV export.");
+            toast("alert-triangle", "Import failed", "That doesn't look like a Goodreads CSV export.");
         }
     };
     reader.readAsText(file);
@@ -7814,8 +8996,23 @@ function importGoodreads(file) {
 // ---------------------------------------------------------------------------
 // Event wiring
 // ---------------------------------------------------------------------------
+// Where each tab was scrolled to, so coming back to one finds your place.
+const viewScroll = {};
+/** A tap on a tab. On the one already open, it goes back to the top. */
+function goToTab(view) {
+    if (view === activeView) {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        return;
+    }
+    switchView(view);
+    window.scrollTo(0, viewScroll[view] || 0);
+}
 function switchView(view) {
+    const changed = view !== activeView;
+    if (changed)
+        viewScroll[activeView] = window.scrollY;
     activeView = view;
+    document.body.dataset.view = view;
     $$(".view").forEach((v) => (v.hidden = v.id !== "view-" + view));
     if (staleViews.has(view))
         renderActiveView(); // it missed the changes while hidden
@@ -7827,8 +9024,12 @@ function switchView(view) {
     // The book page is a real page: hide the app chrome (header/stats/nav)
     // so it starts at the top with just the Back bar.
     document.body.classList.toggle("book-open", view === "book");
+    if (changed)
+        window.scrollTo(0, 0); // the page is one scroller; a new tab starts at its top
     if (view === "community")
         openCommunity();
+    if (changed && view === "profile")
+        loadMyProfile();
 }
 // Fixed bottom bar of main tabs. `activeGroup` is highlighted; undefined (e.g.
 // the standalone book page) leaves every tab inactive.
@@ -7836,7 +9037,7 @@ function renderBottomNav(activeGroup) {
     const nav = $("#bottom-nav");
     nav.innerHTML = NAV_GROUPS.map((g) => `
     <button class="bn-item${g.group === activeGroup ? " active" : ""}" data-group="${g.group}" aria-current="${g.group === activeGroup ? "page" : "false"}">
-      <span class="bn-ico" aria-hidden="true">${g.icon}</span>
+      <span class="bn-ico" aria-hidden="true">${g.group === "profile" && myProfile && myProfile.avatar ? avatarHTML(myProfile, "bn-avatar") : ico(g.icon)}</span>
       <span class="bn-label">${g.label}</span>
     </button>`).join("");
 }
@@ -7851,10 +9052,15 @@ function renderSubnav(group, view) {
     nav.hidden = false;
     nav.innerHTML = group.views.map((v) => `
     <button class="sub-tab${v.view === view ? " active" : ""}" data-view="${v.view}" aria-current="${v.view === view ? "page" : "false"}">
-      <span aria-hidden="true">${v.icon}</span> ${v.label}
+      ${ico(v.icon)} ${v.label}
     </button>`).join("");
 }
 function onMainClick(e) {
+    const fold = e.target.closest("[data-discover-toggle]");
+    if (fold) {
+        toggleDiscover(fold);
+        return;
+    }
     const actBtn = e.target.closest("[data-action]");
     if (actBtn) {
         const action = actBtn.dataset.action;
@@ -7876,55 +9082,12 @@ function onMainClick(e) {
         const book = state.books.find((b) => b.id === actBtn.dataset.id);
         if (!book)
             return;
-        if (action === "log")
-            openLogModal(book);
-        else if (action === "detail")
-            openBookPage(book);
-        else if (action === "finish")
-            openFinishModal(book);
-        else if (action === "edit")
-            openBookModal({ book });
-        else if (action === "cover") {
+        if (action === "cover") {
             openBookModal({ book });
             setTimeout(() => $("#btn-fetch").focus(), 80);
         }
-        else if (action === "rate")
-            rateBook(book);
-        else if (action === "start") {
-            book.status = "reading";
-            book.startedAt = new Date().toISOString();
-            commit();
-            toast("📖", "Started reading", book.title);
-        }
-        else if (action === "bookmark")
-            openBookmarkModal(book);
-        else if (action === "toggle-owned") {
-            book.owned = !book.owned;
-            commit();
-            toast("🏠", book.owned ? "Added to your home shelf" : "Removed from your home shelf", book.title);
-        }
-        else if (action === "dnf")
-            openDnfModal(book);
-        else if (action === "edit-log") {
-            const lg = book.logs.find((x) => x.id === actBtn.dataset.log);
-            if (lg)
-                openLogModal(book, lg);
-        }
-        else if (action === "del-log") {
-            const lg = book.logs.find((x) => x.id === actBtn.dataset.log);
-            if (lg && confirm(`Delete this log of ${num(lg.pages)} pages?`)) {
-                book.logs = book.logs.filter((x) => x.id !== lg.id);
-                commit();
-                toast("🗑", "Log removed", book.title);
-            }
-        }
-        else if (action === "delete") {
-            if (confirm(`Remove “${book.title}” from your bookshelf? This can't be undone.`)) {
-                state.books = state.books.filter((b) => b.id !== book.id);
-                commit();
-                toast("🗑", "Removed", book.title);
-            }
-        }
+        else if (!bookAction(action, book))
+            logAction(action, book, actBtn.dataset.log);
         return;
     }
     const tagChip = e.target.closest("[data-tag]");
@@ -7980,8 +9143,8 @@ function onMainClick(e) {
         dismissDiscovered(dcHide.dataset.discoverHide);
         return;
     }
-    // Tapping anywhere else on a book card (or a Read-next pick) opens its detail page.
-    const card = e.target.closest(".book-card[data-id], .sugg-card[data-id]");
+    // Tapping anywhere else on a book card opens its detail page.
+    const card = e.target.closest(".book-card[data-id]");
     if (card && !e.target.closest("button, a, input, select, textarea, details, summary, label")) {
         const book = state.books.find((b) => b.id === card.dataset.id);
         if (book)
@@ -7989,6 +9152,7 @@ function onMainClick(e) {
     }
 }
 function init() {
+    fillIcons(document);
     // Spine photos live in IndexedDB, not the shelf blob. Read the index up front
     // so a shelf draw can ask "does this book have one" without awaiting, then
     // drop the photos of books that are no longer here — an import that rebuilds
@@ -8014,8 +9178,10 @@ function init() {
         if (activeView === "book")
             histCleanHash();
         // Return to the last view opened in this group, else its first view.
-        switchView(lastViewPerGroup[g] || group.views[0].view);
+        goToTab(lastViewPerGroup[g] || group.views[0].view);
     });
+    $("#stats-strip").addEventListener("click", (e) => { if (e.target.closest("#stats-line"))
+        goToTab("stats"); });
     // Sub-nav (views within the active group).
     $("#subnav").addEventListener("click", (e) => {
         const tab = e.target.closest(".sub-tab");
@@ -8023,7 +9189,7 @@ function init() {
             return;
         if (activeView === "book")
             histCleanHash();
-        switchView(tab.dataset.view);
+        goToTab(tab.dataset.view);
     });
     $("#main").addEventListener("click", onMainClick);
     // Search + filters
@@ -8040,6 +9206,10 @@ function init() {
     $("#library-sort").addEventListener("change", renderLibrary);
     $("#library-format").addEventListener("change", (e) => { libraryFormat = e.target.value; renderLibrary(); });
     $("#library-rating").addEventListener("change", (e) => { libraryRating = Number(e.target.value) || 0; renderLibrary(); });
+    $("#library-filter-btn").addEventListener("click", (e) => {
+        const open = $("#library-filters").classList.toggle("open");
+        e.currentTarget.setAttribute("aria-expanded", String(open));
+    });
     $("#library-view-toggle").addEventListener("click", (e) => { const b = e.target.closest("[data-libview]"); if (b) {
         libraryView = b.dataset.libview;
         renderLibrary();
@@ -8053,8 +9223,26 @@ function init() {
     $("#btn-fetch-genres").addEventListener("click", () => fetchGenresForForm());
     $("#f-collections").addEventListener("input", renderTagHelpers);
     $("#f-format").addEventListener("change", updatePagesLabel);
+    $("#btn-book-more").addEventListener("click", () => { const b = state.books.find((x) => x.id === currentDetailId); if (b)
+        openActionsMenu(b, true); });
+    $("#detail-body").addEventListener("input", (e) => { if (e.target.matches(".composer textarea"))
+        growTextarea(e.target); });
+    $("#detail-body").addEventListener("keydown", (e) => {
+        const tab = e.target.closest("[data-booktab]");
+        const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+        if (!tab || !step)
+            return;
+        e.preventDefault();
+        const at = BOOK_TABS.findIndex((t) => t.id === tab.dataset.booktab);
+        showBookTab(BOOK_TABS[(at + step + BOOK_TABS.length) % BOOK_TABS.length].id, true);
+    });
     // Detail modal actions
     $("#detail-body").addEventListener("click", (e) => {
+        const tab = e.target.closest("[data-booktab]");
+        if (tab) {
+            showBookTab(tab.dataset.booktab);
+            return;
+        }
         const btn = e.target.closest("[data-detail-action]");
         if (!btn)
             return;
@@ -8062,90 +9250,17 @@ function init() {
         if (!book)
             return;
         const act = btn.dataset.detailAction;
-        if (act === "log")
-            openLogModal(book);
-        else if (act === "edit")
-            openBookModal({ book });
-        else if (act === "bookmark")
-            openBookmarkModal(book);
-        else if (act === "reread")
-            openRereadModal(book);
-        else if (act === "finish")
-            openFinishModal(book);
-        else if (act === "dnf")
-            openDnfModal(book);
-        else if (act === "rate")
-            rateBook(book);
-        else if (act === "recommend")
-            openRecommendModal({ title: book.title, author: book.author, category: (book.tags || [])[0] || "", isbn: book.isbn, cover: book.coverUrl });
-        else if (act === "toggle-owned") {
-            book.owned = !book.owned;
-            commit();
-            toast("🏠", book.owned ? "Added to your home shelf" : "Removed from your home shelf", book.title);
-        }
-        else if (act === "lend")
-            openLendModal(book);
-        else if (act === "lend-return") {
-            const who = book.lentTo;
-            book.lentTo = "";
-            book.lentAt = null;
-            commit();
-            toast("↩", "Welcome back!", `“${book.title}” returned from ${who}`);
-        }
-        else if (act === "start") {
-            book.status = "reading";
-            book.startedAt = new Date().toISOString();
-            commit();
-            toast("📖", "Started reading", book.title);
-        }
-        else if (act === "delete") {
-            if (confirm(`Remove “${book.title}” from your bookshelf? This can't be undone.`)) {
-                state.books = state.books.filter((x) => x.id !== book.id);
-                currentDetailId = null;
-                goBackFromBook();
-                commit();
-                toast("🗑", "Removed", book.title);
-            }
-        }
-        else if (act === "spine") {
-            openSpineModal(book);
-        }
-        else if (act === "share-card") {
-            shareBookCard(book);
-        }
-        else if (act === "export-md") {
-            downloadText(slugify(book.title) + "-journal.md", bookMarkdown(book));
-            toast("⬇️", "Journal exported", book.title + " as Markdown");
-        }
-        else if (act === "edit-log") {
-            const lg = book.logs.find((x) => x.id === btn.dataset.log);
-            if (lg)
-                openLogModal(book, lg);
-        }
-        else if (act === "del-log") {
-            const lg = book.logs.find((x) => x.id === btn.dataset.log);
-            if (lg && confirm(`Delete this log of ${num(lg.pages)} pages?`)) {
-                book.logs = book.logs.filter((x) => x.id !== lg.id);
-                commit();
-                toast("🗑", "Log removed", book.title);
-            }
-        }
-        else if (act === "del-quote") {
-            book.quotes = (book.quotes || []).filter((q) => q.id !== btn.dataset.quote);
-            commit();
-        }
-        else if (act === "del-journal") {
-            book.journal = (book.journal || []).filter((j) => j.id !== btn.dataset.journal);
-            commit();
-        }
-        else if (act === "del-char") {
-            book.characters = (book.characters || []).filter((c) => c.id !== btn.dataset.char);
-            commit();
-        }
-        else if (act === "del-vocab") {
-            book.vocab = (book.vocab || []).filter((v) => v.id !== btn.dataset.vocab);
-            commit();
-        }
+        if (NOTE_LISTS[act])
+            deleteNote(act, book, btn.dataset[NOTE_LISTS[act].id]);
+        else if (!bookAction(act, book))
+            logAction(act, book, btn.dataset.log);
+    });
+    $("#actions-list").addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-sheet-action]");
+        const book = btn && state.books.find((x) => x.id === btn.dataset.id);
+        closeModals();
+        if (book)
+            bookAction(btn.dataset.sheetAction, book);
     });
     $("#detail-body").addEventListener("submit", (e) => {
         const book = state.books.find((x) => x.id === currentDetailId);
@@ -8158,9 +9273,10 @@ function init() {
                 return;
             book.quotes = book.quotes || [];
             book.quotes.push({ id: uid(), text, page: $("#q-page").value ? Number($("#q-page").value) : null, at: new Date().toISOString() });
+            e.target.reset();
             commit();
             refreshDetail(true); // the field still has focus; force past the guard
-            toast("❝", "Quote saved", book.title);
+            toast("quote", "Quote saved", book.title);
         }
         else if (e.target.id === "journal-form") {
             e.preventDefault();
@@ -8169,9 +9285,10 @@ function init() {
                 return;
             book.journal = book.journal || [];
             book.journal.push({ id: uid(), date: new Date().toISOString(), page: $("#j-page").value ? Number($("#j-page").value) : null, text });
+            e.target.reset();
             commit();
             refreshDetail(true);
-            toast("📓", "Journal entry added", book.title);
+            toast("notebook", "Journal entry added", book.title);
         }
         else if (e.target.id === "char-form") {
             e.preventDefault();
@@ -8180,6 +9297,7 @@ function init() {
                 return;
             book.characters = book.characters || [];
             book.characters.push({ id: uid(), name, desc: $("#char-desc").value.trim() });
+            e.target.reset();
             commit();
             refreshDetail(true);
         }
@@ -8190,6 +9308,7 @@ function init() {
                 return;
             book.vocab = book.vocab || [];
             book.vocab.push({ id: uid(), word, def: $("#vocab-def").value.trim(), page: $("#vocab-page").value ? Number($("#vocab-page").value) : null });
+            e.target.reset();
             commit();
             refreshDetail(true);
         }
@@ -8209,7 +9328,7 @@ function init() {
         $$("#cover-candidates .cand").forEach((c) => c.classList.remove("sel"));
         card.classList.add("sel");
         applyDoc(doc, { overwrite: true });
-        toast("✨", "Details filled in", doc.title || "Book selected");
+        toast("sparkles", "Details filled in", doc.title || "Book selected");
     });
     $$("input[name='f-status']").forEach((r) => r.addEventListener("change", () => toggleStatusFields(r.value)));
     wireStars($("#f-stars"), (v) => (modalRating = v));
@@ -8229,7 +9348,7 @@ function init() {
         };
         commit();
         checkNewBadges();
-        toast("🎯", "Goals saved", state.settings.goal.target + " books in " + state.settings.goal.year);
+        toast("target", "Goals saved", state.settings.goal.target + " books in " + state.settings.goal.year);
     });
     // Wrapped + monthly recap
     $("#btn-wrapped").addEventListener("click", () => openWrapped());
@@ -8268,7 +9387,7 @@ function init() {
     $("#btn-ereader").addEventListener("click", () => {
         loadReader()
             .then((r) => r.EReader.openLibrary())
-            .catch(() => toast("⚠️", "eReader unavailable", "The reader didn't load — check your connection."));
+            .catch(() => toast("alert-triangle", "eReader unavailable", "The reader didn't load — check your connection."));
     });
     // Data menu
     $("#btn-export").addEventListener("click", exportJSON);
@@ -8281,12 +9400,12 @@ function init() {
     $("#btn-connect-file").addEventListener("click", connectFile);
     $("#btn-theme").addEventListener("click", toggleTheme);
     // Settings / data safety
-    $("#btn-settings").addEventListener("click", openSettings);
-    $("#storage-status").addEventListener("click", openSettings);
-    $("#storage-status").addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        openSettings();
-    } });
+    $("#storage-status").addEventListener("click", () => openSettings(storageFull ? "set-data" : "set-account"));
+    $("#set-data").addEventListener("toggle", () => { if ($("#set-data").open)
+        renderBackupHealth(); });
+    $("#set-account").addEventListener("toggle", () => { if ($("#set-account").open)
+        renderBlocked(); });
+    wireProfile();
     $("#btn-clear-data").addEventListener("click", clearLocalData);
     $("#btn-refresh-app").addEventListener("click", refreshAppFiles);
     $("#btn-export-full").addEventListener("click", exportEverything);
@@ -8298,6 +9417,11 @@ function init() {
         const react = e.target.closest("[data-react]");
         if (react) {
             toggleReaction(react.dataset.comment, react.dataset.react);
+            return;
+        }
+        const more = e.target.closest("[data-cc-more]");
+        if (more) {
+            postMenu("comment", more.dataset.uid, more.dataset.name || "", "/api/clubs/" + currentClubId + "/comments/" + more.dataset.ccMore + "/report", () => { refreshClub(false); });
             return;
         }
         const open = e.target.closest("[data-club-open]");
@@ -8312,7 +9436,14 @@ function init() {
         const leave = e.target.closest("[data-club-leave]");
         if (leave) {
             if (confirm("Leave this club? You can rejoin later with the code."))
-                clubApi("/" + leave.dataset.clubLeave + "/leave", { method: "POST" }).then(() => { toast("👋", "Left the club", ""); renderClubsListScreen(); });
+                clubApi("/" + leave.dataset.clubLeave + "/leave", { method: "POST" }).then(({ res, data }) => {
+                    if (!res.ok) {
+                        toast("alert-triangle", "Couldn't leave the club", (data && data.error) || "Try again in a moment.");
+                        return;
+                    }
+                    toast("hand-stop", "Left the club", "");
+                    renderClubsListScreen();
+                });
             return;
         }
         const share = e.target.closest("[data-club-share]");
@@ -8326,7 +9457,7 @@ function init() {
                 navigator.clipboard.writeText(copy.dataset.clubCopy);
             }
             catch (e2) { /* ignore */ }
-            toast("📋", "Invite code copied", copy.dataset.clubCopy);
+            toast("copy", "Invite code copied", copy.dataset.clubCopy);
             return;
         }
     });
@@ -8338,11 +9469,11 @@ function init() {
                 return;
             clubApi("", { method: "POST", body: JSON.stringify({ bookTitle: title, bookAuthor: $("#club-book-author").value.trim(), displayName: clubDisplayName() }) })
                 .then(({ res, data }) => { if (res.ok && data.clubId) {
-                toast("👥", "Club created", "Invite code " + data.joinCode);
+                toast("users", "Club created", "Invite code " + data.joinCode);
                 openClub(data.clubId);
             }
             else
-                toast("⚠️", "Couldn't create the club", (data && data.error) || ""); });
+                toast("alert-triangle", "Couldn't create the club", (data && data.error) || ""); });
         }
         else if (e.target.id === "club-join-form") {
             const code = $("#club-join-code").value.trim().toUpperCase();
@@ -8389,6 +9520,12 @@ function init() {
             deleteRec(id);
             return;
         }
+        if (e.target.closest("[data-rec-more]")) {
+            const r = (lastRecs || []).find((x) => x.id === id);
+            if (r)
+                postMenu("recommendation", r.created_by || "", r.created_name || "", "/api/recs/" + id + "/report", renderCommunity);
+            return;
+        }
         const vote = e.target.closest("[data-vote]");
         if (vote)
             voteRec(id, Number(vote.dataset.vote));
@@ -8399,7 +9536,7 @@ function init() {
         btn.textContent = "Searching…";
         await backfillCovers(true);
         btn.disabled = false;
-        btn.textContent = "🔍 Find all missing covers";
+        setLabel(btn, "search", "Find all missing covers");
         renderShelfDoctor();
     });
     $("#btn-doctor-genres").addEventListener("click", async (e) => {
@@ -8408,7 +9545,7 @@ function init() {
         btn.textContent = "Fetching…";
         await backfillGenres();
         btn.disabled = false;
-        btn.textContent = "🏷️ Fetch all missing genres";
+        setLabel(btn, "tag", "Fetch all missing genres");
         renderShelfDoctor();
     });
     $("#doctor-body").addEventListener("click", async (e) => {
@@ -8439,19 +9576,19 @@ function init() {
                 if (url) {
                     book.coverUrl = url;
                     commit();
-                    toast("🖼", "Cover found", book.title);
+                    toast("photo", "Cover found", book.title);
                     renderShelfDoctor();
                 }
                 else {
-                    toast("🔍", "No cover found", "Try editing and pasting one.");
+                    toast("search", "No cover found", "Try editing and pasting one.");
                     fx.disabled = false;
-                    fx.textContent = "🔍 Find cover";
+                    fx.innerHTML = fixLabel("cover");
                 }
             }
             catch (err) {
-                toast("⚠️", "Lookup failed", "Check your connection.");
+                toast("alert-triangle", "Lookup failed", "Check your connection.");
                 fx.disabled = false;
-                fx.textContent = "🔍 Find cover";
+                fx.innerHTML = fixLabel("cover");
             }
             return;
         }
@@ -8467,24 +9604,24 @@ function init() {
                         book.tags.push(p);
                     } });
                     commit();
-                    toast("🏷️", "Genres added", picks.join(", "));
+                    toast("tag", "Genres added", picks.join(", "));
                     renderShelfDoctor();
                 }
                 else {
-                    toast("🔍", "No genres found", "Add a couple by hand.");
+                    toast("search", "No genres found", "Add a couple by hand.");
                     fx.disabled = false;
-                    fx.textContent = "✨ Fetch genres";
+                    fx.innerHTML = fixLabel("genres");
                 }
             }
             catch (err) {
-                toast("⚠️", "Couldn't fetch genres", "Check your connection.");
+                toast("alert-triangle", "Couldn't fetch genres", "Check your connection.");
                 fx.disabled = false;
-                fx.textContent = "✨ Fetch genres";
+                fx.innerHTML = fixLabel("genres");
             }
             return;
         }
     });
-    $("#settings-modal").addEventListener("click", (e) => {
+    $("#profile-settings").addEventListener("click", (e) => {
         const b = e.target.closest("[data-settings-action]");
         if (!b)
             return;
@@ -8498,7 +9635,7 @@ function init() {
         else if (act === "signout")
             logout();
         else if (act === "syncnow") {
-            toast("🔄", "Syncing…", "");
+            toast("refresh", "Syncing…", "");
             pullData();
         }
         else if (act === "restore-replaced")
@@ -8512,7 +9649,7 @@ function init() {
     });
     // PWA install + first-run onboarding
     window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); deferredInstallPrompt = e; updateInstallUI(); });
-    window.addEventListener("appinstalled", () => { deferredInstallPrompt = null; updateInstallUI(); toast("📲", "Installed!", "Enkela's Bookshelf is on your home screen now."); });
+    window.addEventListener("appinstalled", () => { deferredInstallPrompt = null; updateInstallUI(); toast("download", "Installed!", "Enkela's Bookshelf is on your home screen now."); });
     $("#btn-install-app").addEventListener("click", promptInstall);
     $("#onboard-modal").addEventListener("click", (e) => {
         const b = e.target.closest("[data-onboard]");
@@ -8532,18 +9669,6 @@ function init() {
     });
     // Accounts + sync
     if (syncEnabled()) {
-        $("#btn-account").addEventListener("click", () => {
-            if (auth) {
-                const m = $("#account-menu");
-                m.hidden = !m.hidden;
-            }
-            else
-                openAuthGate("login");
-        });
-        $("#am-sync").addEventListener("click", () => { closeAccountMenu(); toast("🔄", "Syncing…", ""); pullData(); });
-        $("#am-settings").addEventListener("click", openSettings);
-        $("#am-password").addEventListener("click", openPasswordModal);
-        $("#am-signout").addEventListener("click", logout);
         $("#tab-login").addEventListener("click", () => setAuthMode("login"));
         $("#tab-register").addEventListener("click", () => setAuthMode("register"));
         $("#auth-form").addEventListener("submit", onAuthSubmit);
@@ -8568,37 +9693,42 @@ function init() {
             const show = input.type === "password";
             input.type = show ? "text" : "password";
             b.classList.toggle("on", show);
-            b.textContent = show ? "🙈" : "👁️";
+            b.innerHTML = ico(show ? "eye-off" : "eye");
             b.setAttribute("aria-label", show ? "Hide password" : "Show password");
         });
-        document.addEventListener("click", (e) => { if (!e.target.closest("#account-wrap"))
-            closeAccountMenu(); });
     }
     // Modal close
     $$(".modal-backdrop").forEach((m) => m.addEventListener("click", (e) => { if (e.target === m && !m.hasAttribute("data-locked"))
-        closeModals(); }));
-    document.addEventListener("click", (e) => { if (e.target.closest("[data-close-modal]"))
-        closeModals(); });
+        dismissModals(); }));
+    document.addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-close-modal]");
+        if (!btn)
+            return;
+        // Cancel says what it does. The ✕ is also how people leave without thinking.
+        if (btn.closest(TYPED_FORMS))
+            closeModals();
+        else
+            dismissModals();
+    });
+    const markDirty = (e) => { if (e.target.closest(TYPED_FORMS))
+        modalDirty = true; };
+    document.addEventListener("input", markDirty);
+    document.addEventListener("click", (e) => { if (e.target.closest("#cover-candidates .cand, #f-stars, #mood-row button, .tag-suggest .tag"))
+        modalDirty = true; });
     document.addEventListener("keydown", (e) => {
         if (e.key !== "Escape")
             return;
         if ($$(".modal-backdrop[data-locked]").some((m) => !m.hidden))
             return;
-        const hadOpenModal = $$(".modal-backdrop").some((m) => !m.hidden);
-        closeModals();
-        if (!hadOpenModal && activeView === "book")
+        if (openModals().length)
+            dismissModals();
+        else if (activeView === "book" && !layerOpen())
             goBackFromBook();
     });
     // Book page navigation
     $("#btn-book-back").addEventListener("click", goBackFromBook);
-    window.addEventListener("popstate", () => {
-        const m = (location.hash || "").match(/^#book\/(.+)$/);
-        const b = m && state.books.find((x) => x.id === decodeURIComponent(m[1]));
-        if (b)
-            openBookPage(b, { push: false });
-        else
-            closeBookPage();
-    });
+    window.addEventListener("popstate", onPopState);
+    setupLayerHistory();
     if (!supportsFS)
         $("#btn-connect-file").style.display = "none";
     // We restore list scroll positions ourselves when leaving a book page —
@@ -8629,6 +9759,8 @@ function init() {
         histCleanHash();
         openResetModal(token);
     }
+    // Deep link: #reader/<id> opens someone's profile (after sign-in if needed).
+    maybeReaderLink();
     // Deep link: a #join/CODE invite URL joins that club (after sign-in if needed).
     const joinLink = (location.hash || "").match(/^#join\/([A-Za-z0-9]{4,12})$/i);
     if (joinLink) {
@@ -8644,7 +9776,7 @@ function init() {
             }
             catch (e) { /* ignore */ }
             openAuthGate("login");
-            toast("👥", "You've been invited to a club", "Sign in and you'll join automatically.");
+            toast("users", "You've been invited to a club", "Sign in and you'll join automatically.");
         }
     }
     // An expired token is known locally — no need to wait for a 401 that, offline,
@@ -8654,17 +9786,19 @@ function init() {
     if (syncEnabled() && looksLikeLapsedSession(!!auth, !!loadSignedOut(), loadLastSync(), state.books.length))
         saveSignedOut({ email: "", fullName: "" });
     renderAccount();
-    if (syncEnabled() && auth)
+    if (syncEnabled() && auth) {
         pullData();
+        loadMyProfile(true);
+    }
     setupAutoSync();
     setupOfflineAndPersistence();
     // Behind the login screen there's nothing to recap, onboard or back up, and a
     // cover backfill would be a change made while signed out.
     const usable = () => !syncEnabled() || !!auth;
-    if (usable()) {
+    if (usable())
         maybeShowMonthlyRecap();
-        maybeShowOnboarding();
-    }
+    if (!syncEnabled())
+        maybeShowOnboarding(); // with an account, pullData asks once it has the shelf
     // After the app settles (and any sync pull has a head start), quietly
     // fill in covers that the Goodreads import / ISBN lookup couldn't find.
     setTimeout(() => { if (usable())
@@ -8680,6 +9814,7 @@ export const BookshelfAPI = {
             .concat(state.books.filter((b) => b.status === "finished" || b.status === "dnf"))
             .map((b) => ({ id: b.id, title: b.title, author: b.author, totalPages: b.totalPages, status: b.status }));
     },
+    findBook(title, author) { return epubMatch(title, author, this.getBooks()); },
     addReadingLog(bookId, entry) {
         const b = state.books.find((x) => x.id === bookId);
         if (!b)
@@ -8692,11 +9827,11 @@ export const BookshelfAPI = {
             id: uid(), date: new Date().toISOString(),
             pages: Math.max(0, Math.round(entry.pages || 0)),
             minutes: Math.max(0, Math.round(entry.minutes || 0)),
-            mood: "", note: entry.note || "📖 eReader session",
+            mood: "", note: entry.note || "eReader session",
         });
         commit();
         checkNewBadges();
-        toast("📖", "Session saved", Math.round(entry.minutes || 0) + " min added to “" + b.title + "”");
+        toast("book", "Session saved", Math.round(entry.minutes || 0) + " min added to “" + b.title + "”");
         return true;
     },
     // Live session logging: the reader calls this every minute while reading,
@@ -8718,7 +9853,7 @@ export const BookshelfAPI = {
         lg.date = new Date().toISOString();
         lg.pages = Math.max(0, Math.round(entry.pages || 0));
         lg.minutes = Math.max(0, Math.round(entry.minutes || 0));
-        lg.note = entry.note || lg.note || "📖 eReader session";
+        lg.note = entry.note || lg.note || "eReader session";
         commit();
         checkNewBadges();
         return lg.id;
@@ -8739,6 +9874,6 @@ export const BookshelfAPI = {
 };
 window.BookshelfAPI = BookshelfAPI; // kept on window for console + backwards-compat
 // Pure(ish) helpers exposed for the no-build test harness (tests.html).
-window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, discoverQueries, discoverPicks, discoverTitleKey, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, shelfVerdict, seriesMatches, parseSeriesString, derived, Spines, loadShelfie, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, readMatchers, recIsRead, holdMovedTooFar, sameAccount, tokenExpired, looksLikeLapsedSession, signInAction, droppedBooks, sameShelf, loadWrapped, wrappedDefaultYear, wrappedBannerYear, coverHTML, recCardHTML };
+window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, nextHintHTML, discoverQueries, discoverPicks, discoverTitleKey, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, shelfVerdict, seriesMatches, parseSeriesString, derived, Spines, loadShelfie, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, readMatchers, recIsRead, holdMovedTooFar, sameAccount, tokenExpired, looksLikeLapsedSession, signInAction, droppedBooks, sameShelf, loadWrapped, wrappedDefaultYear, wrappedBannerYear, coverHTML, recCardHTML, ico, isIcon, isRereading, firstBookTab, bookProgress, bookFacts, hasFinished, currentPages, pagesBefore, estimateFinish, bookmarkPassed, bookActions, profileCard, localDay, pickedDay, nextStamp, shelfInFile, epubMatch, sameTitle, safeAvatar, avatarHTML, makeAvatar };
 document.addEventListener("DOMContentLoaded", init);
 // The reader used to wire up here too; it now loads on first use (see loadReader).

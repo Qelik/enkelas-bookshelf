@@ -195,6 +195,8 @@ function emailProblem(email: string): string | null {
 function cleanName(v: unknown) {
   return String(v == null ? "" : v).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028\u2029\ufeff]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
 }
+/** The board can be read without an account, so it carries first names only. */
+function firstNameOf(v: unknown) { return cleanName(v).split(" ")[0]; }
 function publicUser(u: any) { return { id: u.id, email: u.email, fullName: u.fullName }; }
 
 // ---- HMAC session tokens ----------------------------------------------------
@@ -700,6 +702,10 @@ async function accountDelete(request: Request, env: Env, ctx: ExecutionContext |
  */
 async function purgeUserFromCommunity(env: Env, ctx: ExecutionContext | null, uid: string) {
   if (!env.CLUBS_DB) return { clubs: 0, recs: 0 };
+  // On its own rather than in the batch below: on a server that hasn't created
+  // the profiles table yet, one missing table would fail the whole deletion.
+  try { await env.CLUBS_DB.prepare("DELETE FROM profiles WHERE uid=?1").bind(uid).run(); }
+  catch (e) { if (!noProfilesTable(e)) throw e; }
   const memberships = (await env.CLUBS_DB.prepare("SELECT club_id, role FROM members WHERE uid=?1").bind(uid).all()).results as any[] || [];
   const recCount = Number((await env.CLUBS_DB.prepare("SELECT COUNT(*) AS n FROM recs WHERE created_by=?1 AND deleted=0").bind(uid).first<any>()).n) || 0;
   const stmts: any[] = [];
@@ -861,6 +867,8 @@ async function clubDetail(clubId: string, auth: { uid: string }, env: Env) {
   const club = await env.CLUBS_DB.prepare("SELECT * FROM clubs WHERE id=?1").bind(clubId).first<any>();
   if (!club) return json({ error: "Club not found." }, 404);
   const members = (await env.CLUBS_DB.prepare("SELECT uid, display_name, role, progress_pct FROM members WHERE club_id=?1 ORDER BY progress_pct DESC").bind(clubId).all()).results as any[] || [];
+  const open = await openProfiles(env, "SELECT uid FROM members WHERE club_id=?1", clubId);
+  for (const x of members) x.has_profile = open.has(x.uid);
   const invite = await env.CLUBS_DB.prepare("SELECT code FROM invites WHERE club_id=?1 LIMIT 1").bind(clubId).first<any>();
   return json({ club, me, members, joinCode: invite ? invite.code : null });
 }
@@ -878,7 +886,7 @@ async function clubComments(clubId: string, auth: { uid: string }, env: Env) {
     "SELECT c.id,c.uid,COALESCE(m.display_name,'Former member') AS display_name,c.pos_pct,c.chapter,c.label,c.body,c.created_at " +
     "FROM comments c LEFT JOIN members m ON m.club_id=c.club_id AND m.uid=c.uid " +
     "WHERE c.club_id=?1 AND c.deleted=0 AND c.pos_pct<=?2 " +
-    "AND c.uid NOT IN (SELECT blocked_uid FROM blocks WHERE uid=?3) " +
+    "AND c.uid NOT IN (SELECT blocked_uid FROM blocks WHERE uid=?3 UNION SELECT uid FROM blocks WHERE blocked_uid=?3) " +
     "ORDER BY c.pos_pct ASC, c.created_at ASC"
   ).bind(clubId, me.progress_pct, auth.uid).all()).results as any[] || [];
   // Reactions for the comments this member is allowed to see (same gate).
@@ -986,37 +994,49 @@ async function clubsRouter(url: URL, request: Request, env: Env, ctx: ExecutionC
 // The board is public and unbounded, so page it: newest N, and tally votes for
 // just that page instead of GROUP BY-ing the whole rec_votes table.
 const RECS_PAGE = 200;
+/** Run a query over a list of ids in slices. D1 takes at most 100 values per
+ * query, so a page of 200 in one go was a 500 for everyone from the 101st
+ * recommendation on. `first` go in before the ids. */
+async function byIds(env: Env, ids: string[], sql: (holes: string) => string, ...first: unknown[]): Promise<any[]> {
+  const stmts = [];
+  for (let at = 0; at < ids.length; at += 90) {
+    const part = ids.slice(at, at + 90);
+    stmts.push(env.CLUBS_DB.prepare(sql(part.map((_, i) => "?" + (i + 1 + first.length)).join(","))).bind(...first, ...part));
+  }
+  return (await env.CLUBS_DB.batch(stmts)).flatMap((r) => (r.results as any[]) || []);
+}
 const RECS_PER_HOUR = 20;
 async function recsList(env: Env, auth: { uid: string } | null) {
   // Blocking is applied here, per viewer, rather than by deleting anything: the
-  // blocked person's recs stay on everyone else's board and they're never told.
+  // two people stop seeing each other's recs, everyone else still sees both, and
+  // nobody is told.
   const cols = "SELECT id,category,book_title,book_author,book_isbn,cover_url,note,created_by,created_name,created_at FROM recs WHERE deleted=0";
   const tail = " ORDER BY created_at DESC LIMIT ?1";
   const q = auth
-    ? env.CLUBS_DB.prepare(cols + " AND created_by NOT IN (SELECT blocked_uid FROM blocks WHERE uid=?2)" + tail).bind(RECS_PAGE, auth.uid)
+    ? env.CLUBS_DB.prepare(cols + " AND created_by NOT IN (SELECT blocked_uid FROM blocks WHERE uid=?2 UNION SELECT uid FROM blocks WHERE blocked_uid=?2)" + tail).bind(RECS_PAGE, auth.uid)
     : env.CLUBS_DB.prepare(cols + tail).bind(RECS_PAGE);
   const recs = (await q.all()).results as any[] || [];
   if (!recs.length) return json({ recs, signedIn: !!auth, capped: false });
   const ids = recs.map((r) => r.id);
-  const holes = ids.map((_, i) => "?" + (i + 1)).join(",");
-  const tallies = (await env.CLUBS_DB.prepare(
-    `SELECT rec_id, SUM(CASE WHEN vote=1 THEN 1 ELSE 0 END) AS up, SUM(CASE WHEN vote=-1 THEN 1 ELSE 0 END) AS down FROM rec_votes WHERE rec_id IN (${holes}) GROUP BY rec_id`
-  ).bind(...ids).all()).results as any[] || [];
+  const tallies = await byIds(env, ids, (holes) =>
+    `SELECT rec_id, SUM(CASE WHEN vote=1 THEN 1 ELSE 0 END) AS up, SUM(CASE WHEN vote=-1 THEN 1 ELSE 0 END) AS down FROM rec_votes WHERE rec_id IN (${holes}) GROUP BY rec_id`);
   const byId: Record<string, { up: number; down: number }> = {};
   for (const t of tallies) byId[t.rec_id] = { up: Number(t.up) || 0, down: Number(t.down) || 0 };
   const mine: Record<string, number> = {};
   if (auth) {
-    // uid is ?1, so this page's ids start at ?2.
-    const mineHoles = ids.map((_, i) => "?" + (i + 2)).join(",");
-    const mv = (await env.CLUBS_DB.prepare(`SELECT rec_id, vote FROM rec_votes WHERE uid=?1 AND rec_id IN (${mineHoles})`).bind(auth.uid, ...ids).all()).results as any[] || [];
+    const mv = await byIds(env, ids, (holes) => `SELECT rec_id, vote FROM rec_votes WHERE uid=?1 AND rec_id IN (${holes})`, auth.uid);
     for (const v of mv) mine[v.rec_id] = v.vote;
   }
   for (const r of recs) {
     const t = byId[r.id] || { up: 0, down: 0 };
+    r.created_name = firstNameOf(r.created_name); // older posts were stored with the full name
     r.up = t.up; r.down = t.down; r.score = t.up - t.down;
     r.myVote = mine[r.id] || 0;
     r.mine = auth ? r.created_by === auth.uid : false;
   }
+  // Profiles are for signed-in readers, so only they get names they can open.
+  const open = auth ? await openProfiles(env, "SELECT created_by FROM recs WHERE deleted=0") : new Set<string>();
+  for (const r of recs) r.has_profile = open.has(r.created_by);
   // Tell the client when it's only seeing a page, so it can say so rather than
   // implying the board is this small.
   return json({ recs, signedIn: !!auth, capped: recs.length >= RECS_PAGE });
@@ -1044,7 +1064,7 @@ async function recsCreate(request: Request, auth: { uid: string }, env: Env) {
   const id = crypto.randomUUID();
   await env.CLUBS_DB.prepare(
     "INSERT INTO recs (id,category,book_title,book_author,book_isbn,cover_url,note,created_by,created_name,created_at,deleted) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0)"
-  ).bind(id, category, title, String(b.bookAuthor || "").slice(0, 200), String(b.bookIsbn || "").slice(0, 20), String(b.coverUrl || "").slice(0, 500), String(b.note || "").slice(0, 500), auth.uid, String(b.displayName || "").slice(0, 60), now).run();
+  ).bind(id, category, title, String(b.bookAuthor || "").slice(0, 200), String(b.bookIsbn || "").slice(0, 20), String(b.coverUrl || "").slice(0, 500), String(b.note || "").slice(0, 500), auth.uid, firstNameOf(b.displayName), now).run();
   // Recommending a book counts as endorsing it — auto-cast a "worth reading" vote.
   await env.CLUBS_DB.prepare("INSERT OR REPLACE INTO rec_votes (rec_id,uid,vote,created_at) VALUES (?1,?2,1,?3)").bind(id, auth.uid, now).run();
   return json({ ok: true, id });
@@ -1143,7 +1163,7 @@ function contentProblem(text: string): string | null {
  * whether comment X exists, which hands anyone an oracle for the spoiler gate the
  * clubs feature is built around. You can only report what you can already see.
  */
-async function reportCreate(request: Request, kind: "rec" | "comment", targetId: string, clubId: string | null, auth: { uid: string }, env: Env) {
+async function reportCreate(request: Request, kind: "rec" | "comment" | "profile", targetId: string, clubId: string | null, auth: { uid: string }, env: Env) {
   const b = await smallJson(request);
   const reason = String(b.reason || "").trim().toLowerCase();
   if (!REPORT_REASONS.has(reason)) return json({ error: "Please choose a reason for the report." }, 400);
@@ -1159,6 +1179,10 @@ async function reportCreate(request: Request, kind: "rec" | "comment", targetId:
     const rec = await env.CLUBS_DB.prepare("SELECT created_by FROM recs WHERE id=?1 AND deleted=0").bind(targetId).first<any>();
     if (!rec) return json({ error: "That post no longer exists." }, 404);
     targetUid = rec.created_by;
+  } else if (kind === "profile") {
+    // The same check as opening it, so this can't tell a private profile from none.
+    if (targetId === auth.uid || !(await visibleProfile(env, targetId, auth.uid))) return json({ error: "That profile isn't available." }, 404);
+    targetUid = targetId;
   } else {
     const me = await clubMember(env, String(clubId), auth.uid);
     if (!me) return json({ error: "Not a member of this club." }, 403);
@@ -1169,26 +1193,45 @@ async function reportCreate(request: Request, kind: "rec" | "comment", targetId:
     targetUid = c.uid;
   }
 
-  // INSERT OR IGNORE plus the UNIQUE(kind,target_id,reporter_uid) constraint makes
-  // reporting idempotent, and the response is identical either way — telling
-  // someone "you already reported this" is noise, not information.
+  // The UNIQUE(kind,target_id,reporter_uid) constraint makes reporting idempotent,
+  // and the response is identical either way — telling someone "you already
+  // reported this" is noise, not information. A report that was already reviewed
+  // is opened again, so it comes back to the queue instead of vanishing.
   await env.CLUBS_DB.prepare(
-    "INSERT OR IGNORE INTO reports (id,kind,target_id,target_uid,reporter_uid,reason,detail,created_at,status) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'open')"
+    "INSERT INTO reports (id,kind,target_id,target_uid,reporter_uid,reason,detail,created_at,status) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'open') " +
+    "ON CONFLICT(kind,target_id,reporter_uid) DO UPDATE SET status='open', reason=excluded.reason, detail=excluded.detail, created_at=excluded.created_at WHERE status<>'open'"
   ).bind(crypto.randomUUID(), kind, targetId, targetUid, auth.uid, reason, detail, new Date().toISOString()).run();
 
-  const n = Number((await env.CLUBS_DB.prepare("SELECT COUNT(*) AS n FROM reports WHERE kind=?1 AND target_id=?2").bind(kind, targetId).first<any>()).n) || 0;
+  // Open ones only: what a moderator restored isn't hidden again by reports they already read.
+  const n = Number((await env.CLUBS_DB.prepare("SELECT COUNT(*) AS n FROM reports WHERE kind=?1 AND target_id=?2 AND status='open'").bind(kind, targetId).first<any>()).n) || 0;
   let hidden = false;
   if (n >= REPORT_AUTOHIDE) {
     hidden = true;
-    await env.CLUBS_DB.prepare(
-      kind === "rec" ? "UPDATE recs SET deleted=1 WHERE id=?1" : "UPDATE comments SET deleted=1 WHERE id=?1"
-    ).bind(targetId).run();
+    await env.CLUBS_DB.prepare(takedownSql(kind, true)).bind(targetId).run();
   }
   return json({ ok: true, hidden });
 }
 
+/** Hide or restore one reported item. Recs and comments are soft-deleted; a
+ * profile is only hidden, because the reader still needs it to fix or delete it. */
+function takedownSql(kind: string, hide: boolean) {
+  const to = hide ? 1 : 0;
+  if (kind === "profile") return `UPDATE profiles SET hidden=${to} WHERE uid=?1`;
+  return `UPDATE ${kind === "rec" ? "recs" : "comments"} SET deleted=${to} WHERE id=?1`;
+}
+
 async function blocksList(auth: { uid: string }, env: Env) {
   const blocks = (await env.CLUBS_DB.prepare("SELECT blocked_uid, created_at FROM blocks WHERE uid=?1 ORDER BY created_at DESC").bind(auth.uid).all()).results as any[] || [];
+  // Names, so the list means something to the person undoing one of these. A
+  // blocked reader's name was on screen when they were blocked; it's not news.
+  if (blocks.length) {
+    const names: Record<string, string> = {};
+    const add = (rows: any[]) => rows.forEach((r) => { if (r.name && !names[r.uid]) names[r.uid] = r.name; });
+    try { add((await env.CLUBS_DB.prepare("SELECT uid, name FROM profiles WHERE uid IN (SELECT blocked_uid FROM blocks WHERE uid=?1)").bind(auth.uid).all()).results as any[] || []); }
+    catch (e) { if (!noProfilesTable(e)) throw e; }
+    add((await env.CLUBS_DB.prepare("SELECT created_by AS uid, MAX(created_name) AS name FROM recs WHERE created_by IN (SELECT blocked_uid FROM blocks WHERE uid=?1) GROUP BY created_by").bind(auth.uid).all()).results as any[] || []);
+    for (const b of blocks) b.name = names[b.blocked_uid] || "";
+  }
   return json({ blocks });
 }
 async function blockCreate(request: Request, auth: { uid: string }, env: Env) {
@@ -1240,6 +1283,16 @@ async function moderationList(auth: { uid: string }, env: Env) {
     "LEFT JOIN comments cm ON r.kind='comment' AND cm.id=r.target_id " +
     "WHERE r.status='open' ORDER BY r.created_at DESC LIMIT 200"
   ).all()).results as any[] || [];
+  const people = reports.filter((r) => r.kind === "profile");
+  if (people.length) {
+    const rows = (await env.CLUBS_DB.prepare("SELECT uid, name, bio, avatar, hidden FROM profiles WHERE uid IN (SELECT target_id FROM reports WHERE kind='profile' AND status='open')").all()).results as any[] || [];
+    const byUid: Record<string, any> = {};
+    for (const p of rows) byUid[p.uid] = p;
+    for (const r of people) {
+      const p = byUid[r.target_id];
+      if (p) { r.profile_name = p.name; r.profile_bio = p.bio; r.profile_avatar = p.avatar; r.target_hidden = p.hidden; }
+    }
+  }
   return json({ reports, autoHideAt: REPORT_AUTOHIDE });
 }
 async function moderationAction(request: Request, id: string, auth: { uid: string }, env: Env) {
@@ -1249,10 +1302,8 @@ async function moderationAction(request: Request, id: string, auth: { uid: strin
   if (["hide", "restore", "dismiss"].indexOf(action) < 0) return json({ error: "Unknown action." }, 400);
   const rep = await env.CLUBS_DB.prepare("SELECT kind, target_id FROM reports WHERE id=?1").bind(id).first<any>();
   if (!rep) return json({ error: "Not found." }, 404);
-  const table = rep.kind === "rec" ? "recs" : "comments";
   const stmts: any[] = [];
-  if (action === "hide") stmts.push(env.CLUBS_DB.prepare(`UPDATE ${table} SET deleted=1 WHERE id=?1`).bind(rep.target_id));
-  if (action === "restore") stmts.push(env.CLUBS_DB.prepare(`UPDATE ${table} SET deleted=0 WHERE id=?1`).bind(rep.target_id));
+  if (action === "hide" || action === "restore") stmts.push(env.CLUBS_DB.prepare(takedownSql(rep.kind, action === "hide")).bind(rep.target_id));
   // Resolve every report on the same item, not just the one that was clicked —
   // otherwise a reviewed item comes back up the queue once per reporter.
   stmts.push(env.CLUBS_DB.prepare("UPDATE reports SET status=?3 WHERE kind=?1 AND target_id=?2")
@@ -1268,6 +1319,174 @@ async function moderationRouter(url: URL, request: Request, env: Env) {
   if (parts[2] !== "reports") return json({ error: "Not found" }, 404);
   if (!parts[3] && request.method === "GET") return moderationList(auth, env);
   if (parts[3] && request.method === "POST") return moderationAction(request, parts[3], auth, env);
+  return json({ error: "Not found" }, 404);
+}
+
+// ---- Reader profiles (D1, shares CLUBS_DB) ----------------------------------
+// A page a reader can show to other signed-in readers: photo, name, a line about
+// themselves, what they're reading, favourites. Private until they turn it on.
+//
+// What others see is a snapshot the reader's own app sends (`card`). Building it
+// here from the shelf in KV would always be fresh, but then one slip in this file
+// publishes somebody's private notes. This way the server only ever repeats what
+// it was explicitly given.
+const PROFILE_BODY_CHARS = 200 * 1024;
+const AVATAR_CHARS = 120 * 1024;       // the client sends about 30 KB
+const PROFILE_NAME_MAX = 40, BIO_MAX = 200;
+const CARD_READING_MAX = 12, CARD_FAVOURITES_MAX = 4;
+/** Every viewer's browser loads these, so only the catalogues' own image hosts. */
+const PROFILE_COVER_HOSTS = /^(covers\.openlibrary\.org|books\.google\.com|books\.googleusercontent\.com|lh\d+\.googleusercontent\.com)$/i;
+
+/** True when the schema hasn't been applied yet: the feature is off, nothing is broken. */
+function noProfilesTable(e: unknown) { return /no such table: profiles/i.test(e instanceof Error ? e.message + " " + String((e as any).cause || "") : String(e)); }
+
+/** Which of the people picked by `uidSql` have a profile anyone signed in can open. */
+async function openProfiles(env: Env, uidSql: string, ...binds: unknown[]) {
+  try {
+    const rows = (await env.CLUBS_DB.prepare(`SELECT uid FROM profiles WHERE is_public=1 AND hidden=0 AND uid IN (${uidSql})`).bind(...binds).all()).results as any[] || [];
+    return new Set<string>(rows.map((r) => r.uid));
+  } catch (e) {
+    if (noProfilesTable(e)) return new Set<string>(); // the board and the clubs work without it
+    throw e;
+  }
+}
+/** The profile as `viewer` may see it, or null. Private, taken down, blocked in
+ * either direction and never existed all look the same from outside. */
+async function visibleProfile(env: Env, uid: string, viewer: string) {
+  return env.CLUBS_DB.prepare(
+    "SELECT uid, name, bio, avatar, card FROM profiles WHERE uid=?1 AND is_public=1 AND hidden=0 " +
+    "AND NOT EXISTS (SELECT 1 FROM blocks WHERE (uid=?1 AND blocked_uid=?2) OR (uid=?2 AND blocked_uid=?1))"
+  ).bind(uid, viewer).first<any>();
+}
+function parseJson(raw: unknown) { try { return raw ? JSON.parse(String(raw)) : null; } catch { return null; } }
+
+/** "" removes the photo; null means it isn't one we accept. JPEG only: the client
+ * redraws every picture as one, which also drops the location a phone writes in. */
+function cleanAvatar(v: unknown): string | null {
+  if (v == null || v === "") return "";
+  const m = /^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/.exec(String(v));
+  if (!m || m[1].length > AVATAR_CHARS) return null;
+  try {
+    const head = atob(m[1].slice(0, 8));
+    return head.charCodeAt(0) === 0xff && head.charCodeAt(1) === 0xd8 && head.charCodeAt(2) === 0xff ? m[0] : null;
+  } catch { return null; }
+}
+function cleanCover(v: unknown) {
+  try { const u = new URL(String(v || "")); return u.protocol === "https:" && PROFILE_COVER_HOSTS.test(u.hostname) ? u.href.slice(0, 500) : ""; }
+  catch { return ""; }
+}
+function cleanCount(v: unknown) { const n = Math.floor(Number(v)); return n >= 0 && n < 1e7 ? n : 0; }
+/** Rebuilt field by field, so nothing else the client sends can end up public. */
+function cleanCard(raw: any) {
+  const books = (list: unknown, max: number, progress: boolean) => (Array.isArray(list) ? list : []).slice(0, 50).map((b: any) => {
+    const book: Record<string, unknown> = {
+      title: String((b && b.title) || "").trim().slice(0, 200), author: String((b && b.author) || "").trim().slice(0, 120), cover: cleanCover(b && b.cover),
+    };
+    if (progress) book.pct = b && b.pct != null ? clampPct(b.pct) : null;
+    return book;
+  // A title is free text too. Leave such a book out rather than refuse the page.
+  }).filter((b) => b.title && !contentProblem(String(b.title)) && !contentProblem(String(b.author))).slice(0, max);
+  const st = raw && raw.stats;
+  return {
+    reading: books(raw && raw.reading, CARD_READING_MAX, true),
+    favourites: books(raw && raw.favourites, CARD_FAVOURITES_MAX, false),
+    stats: st ? { read: cleanCount(st.read), year: cleanCount(st.year), readThisYear: cleanCount(st.readThisYear) } : null,
+  };
+}
+function cleanPrefs(raw: any) {
+  const ids = (v: unknown, max: number) => (Array.isArray(v) ? v : []).filter((x) => typeof x === "string" && x.length <= 64).slice(0, max);
+  return { hidden: ids(raw && raw.hidden, 200), favourites: ids(raw && raw.favourites, CARD_FAVOURITES_MAX), showReading: !raw || raw.showReading !== false, showStats: !raw || raw.showStats !== false };
+}
+function ownProfile(row: any) {
+  return row ? { uid: row.uid, name: row.name, bio: row.bio, avatar: row.avatar, isPublic: !!row.is_public, hidden: !!row.hidden, card: parseJson(row.card), prefs: cleanPrefs(parseJson(row.prefs)) } : null;
+}
+async function profileMine(auth: { uid: string }, env: Env) {
+  return json({ profile: ownProfile(await env.CLUBS_DB.prepare("SELECT * FROM profiles WHERE uid=?1").bind(auth.uid).first<any>()) });
+}
+/** Save any part of it. Only the fields sent are touched, so the app refreshing
+ * the card in the background can't undo an edit made on another device. The choices,
+ * and a card built from them, must come from the latest ones (`basePrefs`):
+ * otherwise a device that hasn't heard shows a book hidden on another. */
+async function profileSave(request: Request, auth: { uid: string }, env: Env) {
+  const raw = await request.text();
+  if (raw.length > PROFILE_BODY_CHARS) return json({ error: "That picture is too big. Please try a smaller one." }, 413);
+  const b = parseJson(raw);
+  if (!b || typeof b !== "object" || Array.isArray(b)) return json({ error: "Nothing to save." }, 400);
+  const set: string[] = [], vals: unknown[] = [];
+  const put = (col: string, v: unknown) => { vals.push(v); set.push(`${col}=?${vals.length + 1}`); }; // ?1 is the uid
+  let name = "";
+  if ("name" in b) {
+    name = cleanName(b.name).slice(0, PROFILE_NAME_MAX).trim();
+    if (!name) return json({ error: "Please add a name other readers will see." }, 400);
+    const bad = contentProblem(name); if (bad) return json({ error: bad }, 422);
+    put("name", name);
+  }
+  if ("bio" in b) {
+    const bio = cleanName(b.bio) && String(b.bio).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028\u2029\ufeff]+/g, "").trim().slice(0, BIO_MAX);
+    const bad = contentProblem(bio); if (bad) return json({ error: bad }, 422);
+    put("bio", bio);
+  }
+  if ("avatar" in b) {
+    const avatar = cleanAvatar(b.avatar);
+    if (avatar === null) return json({ error: "That picture couldn't be used. Please try another one." }, 400);
+    put("avatar", avatar);
+  }
+  if ("prefs" in b) put("prefs", JSON.stringify(cleanPrefs(b.prefs)));
+  if ("isPublic" in b) put("is_public", b.isPublic === true ? 1 : 0);
+  // A card exists only while the profile is public. The background refresh sends
+  // no isPublic, so it is checked against the stored one: going private on one
+  // device can't be undone by another that hasn't heard.
+  if ("isPublic" in b && b.isPublic !== true) set.push("card=NULL");
+  else if ("card" in b) {
+    vals.push(JSON.stringify(cleanCard(b.card)));
+    set.push(`card=CASE WHEN ${"isPublic" in b ? "1" : "is_public"}=1 THEN ?${vals.length + 1} ELSE NULL END`);
+  }
+  if (!set.length) return json({ error: "Nothing to save." }, 400);
+  put("updated_at", new Date().toISOString());
+  let where = "uid=?1";
+  if ("prefs" in b || "card" in b) {
+    vals.push(JSON.stringify(cleanPrefs(b.basePrefs)), JSON.stringify(cleanPrefs(null)));
+    where += ` AND COALESCE(prefs,?${vals.length + 1})=?${vals.length}`;
+  }
+  const stmts = [];
+  if (name) stmts.push(env.CLUBS_DB.prepare("INSERT OR IGNORE INTO profiles (uid,name,updated_at) VALUES (?1,?2,?3)").bind(auth.uid, name, new Date().toISOString()));
+  stmts.push(
+    env.CLUBS_DB.prepare(`UPDATE profiles SET ${set.join(", ")} WHERE ${where}`).bind(auth.uid, ...vals),
+    env.CLUBS_DB.prepare("SELECT * FROM profiles WHERE uid=?1").bind(auth.uid),
+  );
+  const out = await env.CLUBS_DB.batch(stmts);
+  const row = (out[out.length - 1].results as any[])[0];
+  if (!row) return json({ error: "Please add a name other readers will see." }, 400);
+  if (!out[out.length - 2].meta.changes) return json({ error: "Your profile was changed on another device. It's up to date here now, so please try again.", profile: ownProfile(row) }, 409);
+  return json({ ok: true, profile: ownProfile(row) });
+}
+async function profileView(uid: string, auth: { uid: string }, env: Env) {
+  const p = await visibleProfile(env, uid, auth.uid);
+  if (!p) return json({ error: "That profile isn't available." }, 404);
+  const recs = (await env.CLUBS_DB.prepare(
+    "SELECT id, category, book_title, book_author, cover_url, note FROM recs WHERE created_by=?1 AND deleted=0 ORDER BY created_at DESC LIMIT 10"
+  ).bind(uid).all()).results as any[] || [];
+  return json({ profile: { uid: p.uid, name: p.name, bio: p.bio, avatar: p.avatar, card: parseJson(p.card) || cleanCard(null) }, recs, mine: uid === auth.uid });
+}
+async function profilesRouter(url: URL, request: Request, env: Env) {
+  const off = () => json({ error: "Profiles aren't enabled on this server yet." }, 503);
+  if (!env.CLUBS_DB) return off();
+  const auth = await requireAuth(request, env);
+  if (!auth) return json({ error: "Not signed in." }, 401);
+  const parts = url.pathname.split("/").filter(Boolean); // ["api","profile"] or ["api","profiles", uid, "report"?]
+  const m = request.method;
+  try {
+    if (parts[1] === "profile" && !parts[2]) {
+      if (m === "GET") return await profileMine(auth, env);
+      if (m === "PUT") return await profileSave(request, auth, env);
+    } else if (parts[1] === "profiles" && parts[2]) {
+      if (!parts[3] && m === "GET") return await profileView(parts[2], auth, env);
+      if (parts[3] === "report" && m === "POST") return await reportCreate(request, "profile", parts[2], null, auth, env);
+    }
+  } catch (e) {
+    if (noProfilesTable(e)) return off();
+    throw e;
+  }
   return json({ error: "Not found" }, 404);
 }
 
@@ -1290,6 +1509,7 @@ async function route(url: URL, request: Request, env: Env, ctx: ExecutionContext
   if (url.pathname === "/api/clubs" || url.pathname.indexOf("/api/clubs/") === 0) return clubsRouter(url, request, env, ctx);
   if (url.pathname === "/api/recs" || url.pathname.indexOf("/api/recs/") === 0) return recsRouter(url, request, env);
   if (url.pathname === "/api/blocks" || url.pathname.indexOf("/api/blocks/") === 0) return blocksRouter(url, request, env);
+  if (url.pathname === "/api/profile" || url.pathname.indexOf("/api/profiles/") === 0) return profilesRouter(url, request, env);
   if (url.pathname.indexOf("/api/moderation/") === 0) return moderationRouter(url, request, env);
   if (url.pathname === "/" || url.pathname === "/api") {
     return json({

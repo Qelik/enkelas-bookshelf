@@ -25,11 +25,11 @@ The app is plain static files served from the repo root by GitHub Pages
 1. **Bump the service-worker cache** in `src/sw.ts` (`const CACHE = "enkelas-bookshelf-vNN"`).
    Installed devices keep running old code until this changes — skip it and your
    changes won't reach anyone who already opened the app. Also bump `APP_VERSION`
-   in `src/app.ts` so the version shown in **Settings → App** matches (then rebuild).
+   in `src/app.ts` so the version shown in **Profile → App** matches (then rebuild).
 2. **Commit & push to `main`.** Pages auto-rebuilds (~1 min).
 3. **Verify live:**
    - Hard-reload <https://qelik.github.io/enkelas-bookshelf/> (or use
-     **Settings → App → Refresh app files**, which clears caches + re-registers the SW).
+     **Profile → App → Refresh app files**, which clears caches + re-registers the SW).
    - `curl -sI https://qelik.github.io/enkelas-bookshelf/app.js | head -1` → `200`.
 4. **If the Pages build sticks in "queued"/fails:** don't rerun the stuck one —
    trigger a fresh build:
@@ -99,6 +99,19 @@ npx wrangler secret put APP_URL                 # https://qelik.github.io/enkela
   device on that account.
 - Check it's live: `curl -s <worker>/api` should report `"passwordReset": true`.
 
+### Database changes (before pushing them)
+
+The D1 tables live in `sync-worker/schema-clubs.sql`. A push deploys the worker but
+**not** the schema, so when that file has changed, apply it first. It only creates
+what's missing, so running it again is safe:
+
+```bash
+cd sync-worker && npx wrangler d1 execute enkelas-clubs --remote --file schema-clubs.sql
+```
+
+Reader profiles need the `profiles` table (22 December 2026). Until it exists the app says
+profiles aren't switched on yet; the board, clubs and syncing carry on as before.
+
 ### ALLOWED_ORIGINS (optional)
 
 Comma-separated list of origins allowed to call the API, e.g.
@@ -144,7 +157,7 @@ a committed wrangler config.
    `"passwordReset": true` means the mailer is configured. `false` means the app
    hides "Forgot your password?" — see section B.
 5. **In-app:** sign in on the live site, add a book, confirm the header shows
-   **☁️ Synced · just now** and **Settings → App** shows the current version.
+   **Synced just now** next to **Profile → Account & sync**, and **Profile → App** shows the current version.
 6. **Change password once** from the account menu: the device you did it on stays
    signed in, and any other signed-in device drops to **🔑 Session expired** on its
    next sync. That round trip proves token revocation is live.
@@ -162,7 +175,7 @@ a committed wrangler config.
 | Everyone is signed out after one person changed their password | Expected — a change/reset revokes that account's other tokens only | Nothing to fix; sign in again |
 | "Too many sign-in attempts" during testing | Per-email (10) or per-IP (30) failure cap, 15-minute window | Wait it out, or use a different email; caps live in `worker.ts` |
 | Worker `/` returns 404 or HTML | Root deploy shipped a static site over the worker | `cd sync-worker && npx wrangler deploy`; confirm `wrangler.jsonc` still points at `sync-worker/src/worker.js` |
-| App changes not showing on a device | Stale SW cache | Bump `sw.js` CACHE + `APP_VERSION`, redeploy; on-device use **Settings → Refresh app files** |
+| App changes not showing on a device | Stale SW cache | Bump `sw.js` CACHE + `APP_VERSION`, redeploy; on-device use **Profile → App → Refresh app files** |
 | Pages build stuck | GitHub flakiness | `gh api -X POST repos/Qelik/enkelas-bookshelf/pages/builds` |
 
 ## Quick reference

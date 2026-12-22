@@ -5,7 +5,7 @@
 // service-worker scope so skipWaiting/clients/event types check correctly.
 const sw = self as unknown as ServiceWorkerGlobalScope;
 
-const CACHE = "enkelas-bookshelf-v63";
+const CACHE = "enkelas-bookshelf-v68";
 const SHELL = [
   "./",
   "./index.html",
@@ -15,6 +15,7 @@ const SHELL = [
   "./terms.html",
   "./styles.css",
   "./app.js",
+  "./icons.js",
   "./reader.js",
   "./spines.js",
   "./shelfie.js",
@@ -53,12 +54,17 @@ sw.addEventListener("fetch", (e) => {
   const isHTML = req.mode === "navigate" || (req.headers.get("accept") || "").indexOf("text/html") >= 0;
   if (isHTML) {
     // Network-first for the page itself, so updates appear immediately when online.
+    // Only a good answer is kept: an outage's error page must not become the
+    // offline copy, and while it lasts the saved page is the better answer.
+    const saved = () => caches.match(req).then((c) => c || caches.match("./index.html"));
     e.respondWith(
       fetch(req).then((res) => {
-        const copy = res.clone();
-        caches.open(CACHE).then((c) => c.put(req, copy));
-        return res;
-      }).catch(() => caches.match(req).then((c) => c || caches.match("./index.html")) as Promise<Response>)
+        if (res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE).then((c) => c.put(req, copy));
+        }
+        return res.status >= 500 ? saved().then((c) => c || res) : res;
+      }).catch(() => saved() as Promise<Response>)
     );
     return;
   }

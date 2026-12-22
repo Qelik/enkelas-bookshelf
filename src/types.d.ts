@@ -182,9 +182,35 @@ export interface RecRow {
   myVote?: number;
   /** True when the signed-in user posted this rec. */
   mine?: boolean | number;
+  /** The recommender has a profile this reader can open. */
+  has_profile?: boolean;
   /// Client-side computed sort key (drawCommunity).
   score?: number;
 }
+
+// --- Reader profiles (worker /api/profile, /api/profiles) --------------------
+
+export interface ProfileBook { title: string; author: string; cover: string; pct?: number | null }
+/** What other readers see. Built on this device, stored as sent. */
+export interface ProfileCard {
+  reading: ProfileBook[];
+  favourites: ProfileBook[];
+  stats: { read: number; year: number; readThisYear: number } | null;
+}
+/** The owner's choices; other readers never receive these. Book ids. */
+export interface ProfilePrefs { hidden: string[]; favourites: string[]; showReading: boolean; showStats: boolean }
+export interface MyProfile {
+  name: string;
+  bio: string;
+  /** A small JPEG as a data: URL, or "". */
+  avatar: string;
+  isPublic: boolean;
+  /** Taken down after reports. */
+  hidden: boolean;
+  card: ProfileCard | null;
+  prefs: ProfilePrefs;
+}
+export interface PublicProfile { uid: string; name: string; bio: string; avatar: string; card: ProfileCard }
 
 // --- Reading clubs (worker /api/clubs) ----------------------------------------
 
@@ -193,10 +219,13 @@ export interface ClubMember {
   display_name: string;
   role: string;
   progress_pct: number;
+  /** They have a profile this reader can open. */
+  has_profile?: boolean;
 }
 
 export interface ClubComment {
   id: string;
+  uid?: string;
   display_name: string;
   body: string;
   pos_pct: number;

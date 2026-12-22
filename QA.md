@@ -13,7 +13,7 @@ Enkela it's ready. Tick the boxes; note anything odd.
 **Dev toggles (paste in the browser console):**
 - Perf timing: `localStorage.setItem("enkelas-perf","1")` then reload → `[perf] render …ms` logs.
 - Reader diagnostics: in the ePub reader, **long-press the position readout** (bottom bar).
-- Force-fresh app files: **Settings → App → Refresh app files**.
+- Force-fresh app files: **Profile → App → Refresh app files**.
 
 ---
 
@@ -26,7 +26,7 @@ Enkela it's ready. Tick the boxes; note anything odd.
 - [ ] Dark mode follows the toggle and persists across relaunch.
 
 ## 2. Android — Chrome + PWA install
-- [ ] Open in Chrome; an **Install app** affordance appears (or test **Settings → Install app**).
+- [ ] Open in Chrome; an **Install app** affordance appears (or test **Profile → App → Install app**).
 - [ ] Install; launches standalone from the home screen.
 - [ ] Same add/log/finish/reopen checks as above.
 
@@ -62,7 +62,7 @@ Enkela it's ready. Tick the boxes; note anything odd.
 - [ ] Shelf Doctor opens and lists issues without hanging.
 
 ## 8. Shelf Doctor
-- [ ] Open **Settings → Shelf Doctor**. Groups match reality (missing covers/authors/genres/dates, series-without-number, duplicates).
+- [ ] Open **Profile → Library health → Shelf Doctor**. Groups match reality (missing covers/authors/genres/dates, series-without-number, duplicates).
 - [ ] **Find cover** / **Fetch genres** on a book actually fills it in.
 - [ ] **Merge** on a duplicate pair combines logs/tags and removes the extra.
 
@@ -79,11 +79,11 @@ Enkela it's ready. Tick the boxes; note anything odd.
 - [ ] **Search (🔍)**: a word you know is in the book returns snippets; tapping one lands on the right page with the match flashed.
 
 ## 9b. Data safety
-- [ ] Settings → Your data shows the backup-health panel (books count, last export, storage protection, ePub note).
+- [ ] Profile → Backups & import shows the backup-health panel (books count, last export, storage protection, ePub note).
 - [ ] **⬇ Export backup** downloads JSON and "Last backup export" updates to "just now".
 - [ ] **📦 Export everything** (with ≥1 ePub uploaded) downloads a bigger file; on a clean profile, importing it restores books AND the ePubs appear in the eReader.
 - [ ] **Import backup** still accepts a plain old export (`fixtures/sample-bookshelf.json` works).
-- [ ] Force a sync conflict (edit on two devices, then sync) → resolve it → it's listed under Settings → 🗂 Sync conflict history.
+- [ ] Force a sync conflict (edit on two devices, then sync) → resolve it → it's listed under Profile → Account & sync → 🗂 Sync conflict history.
 
 ## 9c. Read next (TBR picks)
 - [ ] With a few finished+rated books and ≥2 TBR books, the Want tab shows the "✨ Read next?" strip with reason chips.
@@ -95,7 +95,7 @@ Enkela it's ready. Tick the boxes; note anything odd.
 - [ ] Each option works (import / add / goal / install); "Skip" dismisses and doesn't reappear.
 
 ## 11. Reading clubs (needs two accounts, ideally two devices)
-- [ ] Signed out: **Settings → Reading clubs** prompts to sign in instead of opening.
+- [ ] **Profile → Reading clubs** opens your clubs.
 - [ ] Create a club → invite code shows in the footer; **Copy code** puts it on the clipboard.
 - [ ] **📤 Share invite** opens the native share sheet (or copies a link on desktop).
 - [ ] On the second device, open the invite **link** while signed out → sign-in appears → after signing in it joins the club automatically.
@@ -122,3 +122,12 @@ _When everything above passes on both an iPhone and an Android device, it's read
 
 - [ ] `npm run check` passes — zero diagnostics across app, service worker, and sync-worker programs.
 - [ ] `npm run build` re-run after any `src/*.ts` edit, and the regenerated root `app.js`/`reader.js`/`sw.js` committed alongside the sources (never hand-edited).
+
+## Profiles
+
+- [ ] A new account's profile says **Only you can see your profile**. Opening its `#reader/<id>` link from a second account says it isn't available.
+- [ ] Set a picture, name and a line about you, pick favourites, hide one book you're reading, then switch it on. From the second account, tap the name on the Community board: the picture and favourites are there, the hidden book is not.
+- [ ] Log pages on the first account, wait a few seconds, reopen it from the second: progress has moved.
+- [ ] **＋ Want to read** on someone's book adds it to your own list.
+- [ ] Switch it off: the second account can't open it any more.
+- [ ] Report and Block both work from someone's profile; Profile → Account & sync lists who you've blocked, with **Unblock**.

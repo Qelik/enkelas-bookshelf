@@ -8,6 +8,8 @@
  */
 
 import { BookshelfAPI } from "./app.js";
+import { ico } from "./icons.js";
+import type { IconName } from "./icons.js";
 
 // --- Reader-local shapes ------------------------------------------------------
 
@@ -74,12 +76,12 @@ function esc(s: unknown) {
   return String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
     ((({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }) as Record<string, string>)[c]));
 }
-function toast(emoji: string, title: string, sub?: string) {
+function toast(icon: IconName, title: string, sub?: string) {
   const stack = $("#toast-stack");
   if (!stack) return;
   const el = document.createElement("div");
   el.className = "toast";
-  el.innerHTML = `<span class="t-emoji">${emoji}</span><div><div class="t-title">${esc(title)}</div>${sub ? `<div class="t-sub">${esc(sub)}</div>` : ""}</div>`;
+  el.innerHTML = `<span class="t-emoji">${ico(icon)}</span><div><div class="t-title">${esc(title)}</div>${sub ? `<div class="t-sub">${esc(sub)}</div>` : ""}</div>`;
   stack.appendChild(el);
   setTimeout(() => { el.style.opacity = "0"; el.style.transition = "all .3s"; }, 2600);
   setTimeout(() => el.remove(), 3000);
@@ -97,6 +99,8 @@ function resolvePath(baseDir: string, rel: string) {
   parts.forEach((p) => { if (p === "..") out.pop(); else if (p !== "." && p !== "") out.push(p); });
   return out.join("/");
 }
+/** File names in a book aren't always encoded properly: "100%.jpg" is just a name. */
+function safeDecode(s: string) { try { return decodeURIComponent(s); } catch (e: any) { return s; } }
 async function sha256hex(buf: ArrayBuffer): Promise<string> {
   if (window.crypto && crypto.subtle) {
     const h = await crypto.subtle.digest("SHA-256", buf);
@@ -221,29 +225,29 @@ async function parseEpub(buf: ArrayBuffer): Promise<OpenBook> {
   const spine = Array.from(opf.getElementsByTagNameNS("*", "itemref"))
     .map((ir) => manifest[ir.getAttribute("idref")!])
     .filter((m) => m && /html/i.test(m.type))
-    .map((m) => resolvePath(opfDir, decodeURIComponent(m.href)));
+    .map((m) => resolvePath(opfDir, safeDecode(m.href)));
   if (!spine.length) throw new Error("Broken ePub (empty spine)");
   // Chapter labels: EPUB3 nav doc first, NCX fallback.
   const labels: Record<string, string> = {};
   try {
     const navItem = Object.values(manifest).find((m) => /\bnav\b/.test(m.props));
     if (navItem) {
-      const navPath = resolvePath(opfDir, decodeURIComponent(navItem.href));
+      const navPath = resolvePath(opfDir, safeDecode(navItem.href));
       const navDoc = new DOMParser().parseFromString(await zip.file(navPath)!.async("string"), "text/html");
       navDoc.querySelectorAll("nav a[href]").forEach((a) => {
-        const p = resolvePath(dirOf(navPath), decodeURIComponent(a.getAttribute("href")!.split("#")[0]));
+        const p = resolvePath(dirOf(navPath), safeDecode(a.getAttribute("href")!.split("#")[0]));
         if (p && !labels[p]) labels[p] = a.textContent.trim();
       });
     } else {
       const ncxItem = Object.values(manifest).find((m) => /ncx/i.test(m.type));
       if (ncxItem) {
-        const ncxPath = resolvePath(opfDir, decodeURIComponent(ncxItem.href));
+        const ncxPath = resolvePath(opfDir, safeDecode(ncxItem.href));
         const ncx = new DOMParser().parseFromString(await zip.file(ncxPath)!.async("string"), "application/xml");
         Array.from(ncx.getElementsByTagNameNS("*", "navPoint")).forEach((np) => {
           const lbl = np.getElementsByTagNameNS("*", "text")[0];
           const src = np.getElementsByTagNameNS("*", "content")[0];
           if (lbl && src) {
-            const p = resolvePath(dirOf(ncxPath), decodeURIComponent((src.getAttribute("src") || "").split("#")[0]));
+            const p = resolvePath(dirOf(ncxPath), safeDecode((src.getAttribute("src") || "").split("#")[0]));
             if (p && !labels[p]) labels[p] = lbl.textContent.trim();
           }
         });
@@ -330,7 +334,7 @@ function renderDiag() {
     ["Linked book", linked],
     ["This session", session ? Math.round(session.seconds / 60) + " min · " + (session.logId ? "log " + String(session.logId).slice(0, 8) + "…" : "not logged yet") : "—"],
   ];
-  els.diagEl.innerHTML = "<strong>🩺 Reader diagnostics</strong>"
+  els.diagEl.innerHTML = "<strong>Reader diagnostics</strong>"
     + rows.map((r) => `<div class="rd-row"><span>${esc(r[0])}</span><span>${esc(String(r[1]))}</span></div>`).join("")
     + `<button class="ghost" id="reader-diag-close">Close</button>`;
 }
@@ -364,7 +368,7 @@ async function chapterHTML(i: number): Promise<string> {
     const isSvgImage = img.tagName.toLowerCase() === "image";
     const ref = img.getAttribute("src") || img.getAttribute("href") || img.getAttribute("xlink:href");
     if (!ref || /^(https?:|data:)/i.test(ref)) continue;
-    const p = resolvePath(dir, decodeURIComponent(ref));
+    const p = resolvePath(dir, safeDecode(ref));
     const file = book!.zip.file(p);
     if (!file) { img.remove(); continue; }
     const blob = await file.async("blob");
@@ -397,15 +401,17 @@ function applyChars(chars: number[]) {
 // though the answer can never change for a given file. Compute it once and keep
 // it on the IndexedDB record.
 async function computeChars() {
-  if (rec && Array.isArray(rec.chars) && rec.chars.length === book!.spine.length) {
+  const counting = book!; // another book may be open by the time this is done
+  if (rec && Array.isArray(rec.chars) && rec.chars.length === counting.spine.length) {
     applyChars(rec.chars.slice());
     return;
   }
   const chars = [];
-  for (let i = 0; i < book!.spine.length; i++) {
-    const f = book!.zip.file(book!.spine[i]);
+  for (let i = 0; i < counting.spine.length; i++) {
+    const f = counting.zip.file(counting.spine[i]);
     if (!f) { chars.push(0); continue; }
     const s = await f.async("string");
+    if (book !== counting) return;
     chars.push(s.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").length);
   }
   applyChars(chars);
@@ -429,6 +435,19 @@ function findOccurrence(hay: string, needle: string, near?: number) {
     const d = Math.abs(i - (near || 0));
     if (d < bestDist) { best = i; bestDist = d; }
     i = hay.indexOf(needle, i + 1);
+  }
+  return best;
+}
+/** Where a saved passage is: [start, end), or null. Older highlights were saved with
+ * the line breaks the screen showed between paragraphs, which the text itself
+ * doesn't have, so failing an exact match the spacing is ignored. */
+export function findPassage(hay: string, needle: string, near?: number): [number, number] | null {
+  const i = findOccurrence(hay, needle, near);
+  if (i >= 0) return [i, i + needle.length];
+  const words = needle.split(/\s+/).filter(Boolean).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  let best: [number, number] | null = null;
+  if (words.length > 1) for (const m of hay.matchAll(new RegExp(words.join("\\s*"), "g"))) {
+    if (!best || Math.abs(m.index - (near || 0)) < Math.abs(best[0] - (near || 0))) best = [m.index, m.index + m[0].length];
   }
   return best;
 }
@@ -458,8 +477,8 @@ function applyHighlightsTo(container: HTMLElement, chIndex: number) {
   if (!rec || !rec!.highlights || !rec!.highlights.length) return;
   const hay = container.textContent;
   rec!.highlights.filter((h) => h.ch === chIndex).forEach((h) => {
-    const i = findOccurrence(hay, h.text!, h.start);
-    if (i >= 0) wrapTextRange(container, i, i + h.text!.length, "rd-hl", h.id);
+    const at = findPassage(hay, h.text!, h.start);
+    if (at) wrapTextRange(container, at[0], at[1], "rd-hl", h.id);
   });
 }
 function removeFlashMarks(container: HTMLElement) {
@@ -482,7 +501,9 @@ function currentSelectionInfo() {
   const pre = document.createRange();
   pre.selectNodeContents(els.currentContent);
   pre.setEnd(r.startContainer, r.startOffset);
-  return { text: sel.toString(), clean: text, start: pre.toString().length, rect: r.getBoundingClientRect() };
+  // The range's text, not the selection's: that one adds line breaks between
+  // paragraphs, and a highlight saved with them is never found again.
+  return { text: r.toString(), clean: text, start: pre.toString().length, rect: r.getBoundingClientRect() };
 }
 function hideSelbar() { if (els.selbar) els.selbar.hidden = true; }
 function maybeShowSelbar() {
@@ -508,20 +529,20 @@ function addHighlightFromSelection() {
   idbPut(rec!);
   try { window.getSelection()!.removeAllRanges(); } catch (e: any) { /* ignore */ }
   hideSelbar();
-  toast("🖍", "Highlighted", "Find it under 📑 → Highlights.");
+  toast("highlight", "Highlighted", "Find it under Contents, in Highlights.");
 }
 function saveQuoteFromSelection() {
   const info = currentSelectionInfo();
   if (!info) { hideSelbar(); return; }
   if (!rec || !rec!.linkedBookId || !BookshelfAPI || !BookshelfAPI.addQuote) {
-    toast("🔗", "Not linked yet", "Link this ePub to a bookshelf book (in the eReader list) to save quotes.");
+    toast("link", "Not linked yet", "Link this ePub to a bookshelf book (in the eReader list) to save quotes.");
     return;
   }
   const ok = BookshelfAPI.addQuote(rec!.linkedBookId, info.clean);
   if (ok) {
     try { window.getSelection()!.removeAllRanges(); } catch (e: any) { /* ignore */ }
     hideSelbar();
-    toast("✍", "Quote saved", "It's on the book's page in your bookshelf.");
+    toast("pencil", "Quote saved", "It's on the book's page in your bookshelf.");
   }
 }
 
@@ -540,7 +561,7 @@ function toggleBookmark() {
   const existing = findBookmarkHere();
   if (existing) {
     rec!.bookmarks = rec!.bookmarks.filter((m) => m.id !== existing.id);
-    toast("🔖", "Bookmark removed", "");
+    toast("bookmark", "Bookmark removed", "");
   } else {
     const txt = els.currentContent.textContent || "";
     const approx = Math.floor((pos.page / Math.max(1, pag.pages)) * txt.length);
@@ -550,7 +571,7 @@ function toggleBookmark() {
       snippet: txt.slice(approx, approx + 90).trim(),
       addedAt: new Date().toISOString(),
     });
-    toast("🔖", "Bookmarked", "Find it under 📑 → Bookmarks.");
+    toast("bookmark", "Bookmarked", "Find it under Contents, in Bookmarks.");
   }
   idbPut(rec!);
   updateBookmarkBtn();
@@ -565,20 +586,41 @@ async function gotoFrac(ch: number, frac: number) {
   updateBars();
   saveProgress();
 }
+/** Turn to the page something in this chapter is on. */
+function pageOf(el: Element | null) {
+  if (!el) return;
+  const base = els.currentContent.getBoundingClientRect();
+  const page = Math.max(0, Math.floor((el.getBoundingClientRect().left - base.left) / pag.step));
+  pos.page = Math.min(page, pag.pages - 1);
+  setPage(els.currentContent, pos.page, pag.step);
+}
+/** A link in the book's own text: a footnote, a cross-reference, or the web. */
+async function followLink(href: string) {
+  if (!book || turning) return;
+  if (/^[a-z][a-z0-9+.-]*:|^\/\//i.test(href)) {
+    if (/^(https?:|mailto:|\/\/)/i.test(href)) window.open(href, "_blank", "noopener,noreferrer");
+    return;
+  }
+  const [path, id] = href.split("#");
+  const ch = path ? book.spine.indexOf(resolvePath(dirOf(book.spine[pos.ch]), safeDecode(path))) : pos.ch;
+  if (ch < 0) { toast("info-circle", "That link goes nowhere", "It points at something this file doesn't have."); return; }
+  if (ch !== pos.ch || !id) await showChapter(ch, 0);
+  if (id) {
+    const name = CSS.escape(safeDecode(id));
+    pageOf(els.currentContent.querySelector(`[id="${name}"], a[name="${name}"]`));
+  }
+  updateBars();
+  saveProgress();
+  markActivity();
+}
 // Land on the page containing `text` (nearest occurrence to `near`), flash it.
 async function gotoText(ch: number, text: string, near?: number) {
   await showChapter(ch, 0);
   const hay = els.currentContent.textContent;
-  const i = findOccurrence(hay.toLowerCase(), String(text).toLowerCase(), near);
-  if (i < 0) return;
-  wrapTextRange(els.currentContent, i, i + text.length, "rd-flash");
-  const mk = els.currentContent.querySelector("mark.rd-flash");
-  if (mk) {
-    const base = els.currentContent.getBoundingClientRect();
-    const page = Math.max(0, Math.floor((mk.getBoundingClientRect().left - base.left) / pag.step));
-    pos.page = Math.min(page, pag.pages - 1);
-    setPage(els.currentContent, pos.page, pag.step);
-  }
+  const at = findPassage(hay.toLowerCase(), String(text).toLowerCase(), near);
+  if (!at) return;
+  wrapTextRange(els.currentContent, at[0], at[1], "rd-flash");
+  pageOf(els.currentContent.querySelector("mark.rd-flash"));
   updateBars();
   saveProgress();
   setTimeout(() => { if (els && els.currentContent) removeFlashMarks(els.currentContent); }, 2200);
@@ -603,23 +645,23 @@ function renderDrawer() {
       const label = book!.labels[p] || "Chapter " + (i + 1);
       return `<button class="rd-row${i === pos.ch ? " current" : ""}" data-goch="${i}">
           <span class="rd-row-main">${esc(label)}</span>
-          ${i === pos.ch ? `<span class="rd-row-side">📍</span>` : ""}
+          ${i === pos.ch ? `<span class="rd-row-side">${ico("map-pin")}</span>` : ""}
         </button>`;
     }).join("") || `<p class="muted">No chapters found.</p>`;
   } else if (drawerTab === "marks") {
     const marks = (rec!.bookmarks || []).slice().sort((a, b) => a.ch - b.ch || a.frac - b.frac);
     els.drawerBody.innerHTML = marks.length ? marks.map((m) => `
         <div class="rd-row" data-gobm="${esc(m.id)}">
-          <span class="rd-row-main">🔖 ${esc(m.snippet || "…")}<br><span class="muted">${esc(book!.labels[book!.spine[m.ch]] || "Chapter " + (m.ch + 1))}${m.pct ? " · " + m.pct + "%" : ""}</span></span>
-          <button class="icon-btn rd-del" data-delbm="${esc(m.id)}" title="Remove bookmark">🗑</button>
+          <span class="rd-row-main">${ico("bookmark")} ${esc(m.snippet || "…")}<br><span class="muted">${esc(book!.labels[book!.spine[m.ch]] || "Chapter " + (m.ch + 1))}${m.pct ? " · " + m.pct + "%" : ""}</span></span>
+          <button class="icon-btn rd-del" data-delbm="${esc(m.id)}" aria-label="Remove bookmark" title="Remove bookmark">${ico("trash")}</button>
         </div>`).join("")
-      : `<p class="muted">No bookmarks yet — tap 🔖 on any page.</p>`;
+      : `<p class="muted">No bookmarks yet — tap ${ico("bookmark")} on any page.</p>`;
   } else if (drawerTab === "hls") {
     const hls = (rec!.highlights || []).slice().sort((a, b) => a.ch - b.ch || a.start - b.start);
     els.drawerBody.innerHTML = hls.length ? hls.map((h) => `
         <div class="rd-row" data-gohl="${esc(h.id)}">
-          <span class="rd-row-main">🖍 ${esc(h.text!.length > 120 ? h.text!.slice(0, 118) + "…" : h.text!)}<br><span class="muted">${esc(book!.labels[book!.spine[h.ch]] || "Chapter " + (h.ch + 1))}</span></span>
-          <button class="icon-btn rd-del" data-delhl="${esc(h.id)}" title="Remove highlight">🗑</button>
+          <span class="rd-row-main">${ico("highlight")} ${esc(h.text!.length > 120 ? h.text!.slice(0, 118) + "…" : h.text!)}<br><span class="muted">${esc(book!.labels[book!.spine[h.ch]] || "Chapter " + (h.ch + 1))}</span></span>
+          <button class="icon-btn rd-del" data-delhl="${esc(h.id)}" aria-label="Remove highlight" title="Remove highlight">${ico("trash")}</button>
         </div>`).join("")
       : `<p class="muted">No highlights yet — select some text while reading.</p>`;
   } else if (drawerTab === "search") {
@@ -777,9 +819,16 @@ function finishTurn(turn: any, committed: boolean) {
 async function turnPage(dir: number) {
   if (turning || !book) return;
   turning = true;
-  const turn = await prepareTurn(dir);
-  if (!turn) { turning = false; return; }
-  await finishTurn(turn, true);
+  try {
+    const turn = await prepareTurn(dir);
+    if (turn) await finishTurn(turn, true);
+  } catch (e: any) { turnFailed(e); }
+  finally { turning = false; } // or no page ever turns again
+}
+function turnFailed(e: unknown) {
+  console.warn(e);
+  els.leaf.hidden = true;
+  if (book) toast("alert-triangle", "Couldn't open that page", "That part of the file may be damaged. Contents can take you past it.");
 }
 
 // Grab a page corner and drag it — the leaf follows your finger.
@@ -791,7 +840,7 @@ function setupDragTurn() {
     if (turning || !book || drag) return;
     turning = true;
     const d: any = { startX: e.clientX, width: els.bookEl.clientWidth || 600, moved: false, turn: null };
-    d.ready = prepareTurn(dir).then((turn) => { d.turn = turn; return turn; });
+    d.ready = prepareTurn(dir).then((turn) => { d.turn = turn; return turn; }, (err) => { turnFailed(err); return null; });
     drag = d;
   };
   const move = (e: PointerEvent) => {
@@ -842,7 +891,7 @@ function markActivity() {
   if (session.seconds >= 60 && now - session.lastActivity > SESSION_GAP) {
     syncSessionLog();
     session.seconds = 0; session.chars = 0; session.logId = null;
-    if (els && els.timerEl) els.timerEl.textContent = "⏱ 0:00";
+    if (els && els.timerEl) els.timerEl.innerHTML = ico("stopwatch") + " 0:00";
   }
   session.lastActivity = now;
 }
@@ -860,13 +909,13 @@ function cpm() {
   return learned || DEFAULT_CPM;
 }
 function etaText() {
-  if (!book || !book!.chars || !book!.chars.length) return "⏱ estimating…";
+  if (!book || !book!.chars || !book!.chars.length) return "Estimating…";
   const chapChars = book!.chars[pos.ch] || 0;
   const leftInChapter = chapChars * Math.max(0, (pag.pages - pos.page - 1) / Math.max(1, pag.pages));
   let chars = leftInChapter;
   if (etaMode === "book") for (let i = pos.ch + 1; i < book!.chars.length; i++) chars += book!.chars[i];
   const mins = Math.ceil(chars / Math.max(200, cpm()));
-  return "⏱ ≈ " + fmtMins(mins) + " left in " + (etaMode === "book" ? "the book" : "this chapter");
+  return "About " + fmtMins(mins) + " left in " + (etaMode === "book" ? "the book" : "this chapter");
 }
 function bookPct() {
   if (!book!.chars || !book!.chars.length) return 0;
@@ -898,7 +947,7 @@ function startClock() {
     session.seconds += dt;
     rec!.stats.seconds = (rec!.stats.seconds || 0) + dt;
     const m = Math.floor(session.seconds / 60), s = session.seconds % 60;
-    els.timerEl.textContent = "⏱ " + m + ":" + String(s).padStart(2, "0");
+    els.timerEl.innerHTML = ico("stopwatch") + " " + m + ":" + String(s).padStart(2, "0");
     if (session.seconds % 15 < dt) els.etaEl.textContent = etaText();
     if (session.seconds % 60 < dt) { updateSpeed(); idbPut(rec!); syncSessionLog(); }
   }, 1000);
@@ -916,7 +965,7 @@ function syncSessionLog() {
     pages = Math.round((session!.chars / book!.totalChars!) * linked.totalPages);
   }
   session.logId = BookshelfAPI.upsertReadingLog(rec!.linkedBookId, session.logId, {
-    minutes: Math.round(session.seconds / 60), pages, note: "📖 eReader session",
+    minutes: Math.round(session.seconds / 60), pages, note: "eReader session",
   }) || session.logId;
 }
 function updateSpeed() {
@@ -935,11 +984,12 @@ function saveProgress() {
 }
 async function openBook(id: string) {
   const r = await idbGet(id);
-  if (!r) { toast("⚠️", "Book not found", "Try uploading it again."); return; }
+  if (!r) { toast("alert-triangle", "Book not found", "Try uploading it again."); return; }
   try {
     grabEls();
     book = await parseEpub(r.data);
     rec = r;
+    turning = false;
     rec.lastOpened = new Date().toISOString();
     rec!.stats = rec!.stats || { seconds: 0, cpm: 0 };
     rec!.bookmarks = rec!.bookmarks || [];
@@ -962,11 +1012,18 @@ async function openBook(id: string) {
     book!.chars = null;
     computeChars(); // async; ETA appears when ready
     startClock();
-    toast("📖", "Enjoy your book", book!.title + (rec!.progress && rec!.progress.pct ? " · " + rec!.progress.pct + "%" : ""));
+    toast("book", "Enjoy your book", book!.title + (rec!.progress && rec!.progress.pct ? " · " + rec!.progress.pct + "%" : ""));
   } catch (e: any) {
     console.warn(e);
-    toast("⚠️", "Couldn't open that ePub", e.message || "The file may be corrupted.");
+    toast("alert-triangle", "Couldn't open that ePub", e.message || "The file may be corrupted.");
   }
+}
+/** One step back: the selection bar, then the side panel, then the book. */
+function backOut() {
+  if (!els || els.overlay.hidden) return;
+  if (els.selbar && !els.selbar.hidden) hideSelbar();
+  else if (els.drawer && !els.drawer.hidden) closeDrawer();
+  else closeReader();
 }
 function closeReader() {
   if (!els || els.overlay.hidden) return;
@@ -1001,18 +1058,18 @@ function closeReader() {
 // A friendly recap after a real session (1 min+): time, pages, progress, streak.
 function showSessionSummary(s: any) {
   const modal = $("#reader-summary-modal"), body = $("#reader-summary-body");
-  if (!modal || !body) { toast("📖", "Session saved", s.mins + " min of reading"); return; }
+  if (!modal || !body) { toast("book", "Session saved", s.mins + " min of reading"); return; }
   let streakRow = "";
   try {
     const st = BookshelfAPI && BookshelfAPI.streak ? BookshelfAPI.streak() : null;
-    if (st && st.current > 1) streakRow = `<div class="rs-row"><span>🔥</span><span><strong>${st.current}-day</strong> reading streak${st.current >= st.longest ? " — your best!" : ""}</span></div>`;
+    if (st && st.current > 1) streakRow = `<div class="rs-row"><span>${ico("flame")}</span><span><strong>${st.current}-day</strong> reading streak${st.current >= st.longest ? " — your best!" : ""}</span></div>`;
   } catch (e: any) { /* ignore */ }
   const gained = Math.max(0, (s.toPct || 0) - (s.fromPct || 0));
   body.innerHTML = `
       ${s.title ? `<p class="muted rs-book">${esc(s.title)}</p>` : ""}
-      <div class="rs-row"><span>⏱</span><span><strong>${s.mins} min</strong> of focused reading</span></div>
-      ${s.pages ? `<div class="rs-row"><span>📄</span><span>about <strong>${s.pages} pages</strong></span></div>` : ""}
-      ${gained ? `<div class="rs-row"><span>📈</span><span><strong>${s.fromPct}% → ${s.toPct}%</strong> of the book</span></div>` : ""}
+      <div class="rs-row"><span>${ico("stopwatch")}</span><span><strong>${s.mins} min</strong> of focused reading</span></div>
+      ${s.pages ? `<div class="rs-row"><span>${ico("file-text")}</span><span>about <strong>${s.pages} pages</strong></span></div>` : ""}
+      ${gained ? `<div class="rs-row"><span>${ico("chart-line")}</span><span><strong>${s.fromPct}% to ${s.toPct}%</strong> of the book</span></div>` : ""}
       ${streakRow}
       ${s.linked ? `<p class="muted">Logged to your bookshelf automatically.</p>` : `<p class="muted">Link this ePub to a bookshelf book (in the eReader list) and sessions log themselves.</p>`}`;
   modal.hidden = false;
@@ -1035,7 +1092,7 @@ async function renderList() {
     const options = [`<option value="">— not linked —</option>`]
       .concat(books.map((b) => `<option value="${esc(b.id)}"${r.linkedBookId === b.id ? " selected" : ""}>${esc(b.title)}</option>`)).join("");
     return `<div class="ereader-item" data-epub="${esc(r.id)}">
-        <span class="er-icon">📕</span>
+        <span class="er-icon">${ico("book-2")}</span>
         <div class="er-meta">
           <div class="er-title">${esc((r.meta && r.meta.title) || r.name)}</div>
           <div class="er-sub">${esc((r.meta && r.meta.author) || "")}${(r.meta && r.meta.author) ? " · " : ""}${pct}${mins ? " · " + mins + " min read" : ""}</div>
@@ -1044,8 +1101,8 @@ async function renderList() {
           </div>
         </div>
         <div class="er-actions">
-          <button class="primary er-read">▶ Read</button>
-          <button class="ghost er-delete" title="Remove from this device">🗑</button>
+          <button class="primary er-read">${ico("book")} Read</button>
+          <button class="ghost er-delete" aria-label="Remove from this device" title="Remove from this device">${ico("trash")}</button>
         </div>
       </div>`;
   }).join("");
@@ -1056,15 +1113,10 @@ async function handleUpload(file: File) {
     const buf = await file.arrayBuffer();
     const id = await sha256hex(buf);
     const existing = await idbGet(id);
-    if (existing) { toast("ℹ️", "Already in your eReader", (existing.meta && existing.meta.title) || file.name); return; }
+    if (existing) { toast("info-circle", "Already in your eReader", (existing.meta && existing.meta.title) || file.name); return; }
     const parsed = await parseEpub(buf);
-    // Auto-link when a bookshelf book has a matching title.
-    let linkedBookId = "";
-    if (BookshelfAPI) {
-      const t = parsed.title.toLowerCase();
-      const hit = BookshelfAPI.getBooks().find((b) => b.title && (b.title.toLowerCase() === t || t.includes(b.title.toLowerCase()) || b.title.toLowerCase().includes(t)));
-      if (hit) linkedBookId = hit.id;
-    }
+    // Auto-link when it's clearly a book on the shelf; the list has a picker for the rest.
+    const linkedBookId = BookshelfAPI ? BookshelfAPI.findBook(parsed.title, parsed.author) : "";
     await idbPut({
       id, name: file.name, data: buf,
       meta: { title: parsed.title, author: parsed.author },
@@ -1074,11 +1126,11 @@ async function handleUpload(file: File) {
       linkedBookId,
     });
     usageCache = null; // a new book changes the stored size
-    toast("📚", "Added to your eReader", parsed.title + (linkedBookId ? " · linked to your bookshelf" : ""));
+    toast("books", "Added to your eReader", parsed.title + (linkedBookId ? " · linked to your bookshelf" : ""));
     renderList();
   } catch (e: any) {
     console.warn(e);
-    toast("⚠️", "Couldn't read that file", e.message || "Is it a valid .epub?");
+    toast("alert-triangle", "Couldn't read that file", e.message || "Is it a valid .epub?");
   }
 }
 
@@ -1189,6 +1241,15 @@ function init() {
     clearTimeout(selbarTimer!);
     selbarTimer = setTimeout(maybeShowSelbar, 250);
   });
+  // Left to the browser, a link in the book changes the page's address, which the
+  // app takes for the Back button (or leaves for a page that doesn't exist).
+  els.currentContent.addEventListener("click", (e) => {
+    const a = (e.target as HTMLElement).closest("a");
+    if (!a) return;
+    e.preventDefault();
+    const href = a.getAttribute("href") || a.getAttribute("xlink:href");
+    if (href) followLink(href);
+  });
   $<HTMLButtonElement>("#sel-highlight").addEventListener("click", addHighlightFromSelection);
   $<HTMLButtonElement>("#sel-quote").addEventListener("click", saveQuoteFromSelection);
   $<HTMLButtonElement>("#reader-eta").addEventListener("click", () => {
@@ -1203,9 +1264,7 @@ function init() {
     if (e.key === "ArrowRight" || e.key === " ") { e.preventDefault(); turnPage(1); }
     else if (e.key === "ArrowLeft") { e.preventDefault(); turnPage(-1); }
     else if (e.key === "Escape") {
-      if (els.selbar && !els.selbar.hidden) hideSelbar();
-      else if (els.drawer && !els.drawer.hidden) closeDrawer();
-      else closeReader();
+      backOut();
     }
   });
   window.addEventListener("resize", () => {
@@ -1249,6 +1308,8 @@ export const EReader = {
     renderList();
     $("#ereader-modal").hidden = false;
   },
+  // The phone's Back button, handed over by the app while a book is open.
+  back: backOut,
   // For the app's "export everything" backup — this one really does need the bytes.
   exportAll() { return idbAll(); },
   // For the backup-health panel, which only wants the count and total size.

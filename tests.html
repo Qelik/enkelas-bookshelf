@@ -21,7 +21,7 @@
   </style>
 </head>
 <body>
-  <h1>📚 Bookshelf data-logic tests</h1>
+  <h1>Bookshelf data-logic tests</h1>
   <p>Loads <code>app.js</code> and exercises the pure data functions via <code>window.__test</code> — no build, no framework. Open this file over the same server as the app.</p>
   <div id="summary">Running…</div>
   <div id="results"></div>
@@ -241,6 +241,12 @@
         var picks = T.readNextPicks(books);
         assert(picks.length >= 1 && picks[0].book.title === "WantF", "loved genre first");
         assert(!picks.some(function (p) { return p.book.title === "WantH"; }) || picks[picks.length - 1].book.title === "WantH", "DNF'd genre doesn't lead");
+      });
+      test("a good next read gives its best reason, once", function () {
+        var said = function (why) { return new DOMParser().parseFromString(T.nextHintHTML(why), "text/html").body.textContent.trim(); };
+        eq(said(["you rate Fantasy highly", "next in Mistborn", "9 months on your list"]), "Good next read: next in Mistborn", "strongest first");
+        eq(said(["you had high hopes for it", "9 months on your list"]), "Good next read", "the card already shows both of these");
+        eq(said(["more from <b>X</b>"]), "Good next read: more from <b>X</b>", "a name is text, never markup");
       });
       test("readNextPicks: stays quiet without enough history", function () {
         eq(T.readNextPicks([rnBook({ status: "want" }), rnBook({ status: "want" })]), [], "no finished books → no picks");
@@ -1466,7 +1472,7 @@
       });
       var candBox = await breakImage('<span class="cand-cover"><img src="' + BROKEN + '" alt="" data-fallback="cand" /></span>');
       test("a broken Auto-fetch thumbnail shows the book glyph", function () {
-        eq(candBox.innerHTML, '<span class="cand-cover"><span class="cand-noimg">📕</span></span>', "candidate cover");
+        eq(candBox.innerHTML, '<span class="cand-cover"><span class="cand-noimg">' + T.ico("book-2").replace(/\/>/g, "></path>") + '</span></span>', "candidate cover");
       });
       test("recCardHTML marks a community cover for the fallback", function () {
         var html = T.recCardHTML({ id: "r1", book_title: "Dune", cover_url: "https://covers.openlibrary.org/b/id/1-M.jpg" });
@@ -1477,7 +1483,216 @@
       // safeCoverUrl refuses data: URLs, so the broken image is written out by hand.
       var recBox = await breakImage('<article class="rec-card"><img class="rec-cover" src="' + BROKEN + '" alt="" data-fallback="rec" /></article>');
       test("a broken community cover shows the book placeholder", function () {
-        eq(recBox.innerHTML, '<article class="rec-card"><div class="rec-cover rec-cover-ph">📖</div></article>', "rec cover");
+        eq(recBox.innerHTML, '<article class="rec-card"><div class="rec-cover rec-cover-ph">' + T.ico("book").replace(/\/>/g, "></path>") + '</div></article>', "rec cover");
+      });
+
+      // --- re-reads, bookmarks and the card menus ----------------------------
+      var ago = function (days) { return new Date(Date.now() - days * 864e5).toISOString(); };
+      // Finished 100 days ago, started again 5 days ago, 40 pages in.
+      var again = function (over) {
+        return norm1(Object.assign({
+          title: "Emma", author: "Jane Austen", status: "reading", totalPages: 300, rating: 5, readCount: 1,
+          startedAt: ago(5), finishedAt: ago(100), finishHistory: [{ date: ago(100), rating: 5 }],
+          logs: [{ id: "a", date: ago(110), pages: 120 }, { id: "b", date: ago(100), pages: 180 }, { id: "c", date: ago(4), pages: 25 }, { id: "d", date: ago(2), pages: 15 }],
+        }, over || {}));
+      };
+      test("a book started again after it was finished is a re-read", function () {
+        eq(T.isRereading(again()), true, "re-read");
+        eq(T.isRereading(again({ status: "finished" })), false, "finished again");
+        eq(T.isRereading(again({ finishHistory: [] })), false, "first read");
+        eq(T.isRereading(again({ startedAt: ago(120) })), false, "finished by mistake, set back to reading");
+        eq(T.isRereading(again({ finishHistory: [{ date: null, rating: null }] })), true, "finished on an unknown date (Goodreads)");
+      });
+      test("re-reading keeps the book finished but counts pages from the start", function () {
+        var b = again();
+        eq(T.hasFinished(b), true, "still counts as read");
+        eq(T.currentPages(b), 40, "this read's pages only");
+        eq(T.pagesBefore(b), 40, "where the next session starts");
+        eq(T.pagesBefore(b, b.logs[3]), 25, "editing this read's second session");
+        eq(T.badgeFactsFrom([b], []).finished, 1, "badges don't lose it");
+        eq(T.badgeFactsFrom([again({ startedAt: ago(0), finishedAt: ago(0), finishHistory: [{ date: ago(1), rating: 5 }] })], []).sameDayFinish, false, "starting again the day you finish isn't a one-day read");
+      });
+      test("a book read twice is still as long as it is", function () {
+        eq(T.currentPages(again({ status: "finished", readCount: 2 })), 300, "capped at the book");
+        eq(T.currentPages(again({ status: "finished", readCount: 1 })), 340, "a single read is left as logged");
+      });
+      test("a bookmark is passed once later logs go beyond it", function () {
+        var bm = function (page, days, over) { return again(Object.assign({ finishHistory: [], bookmark: { page: page, note: "", date: ago(days) } }, over || {})); };
+        eq(T.bookmarkPassed(bm(140, 50)), true, "logged past it since");
+        eq(T.bookmarkPassed(bm(400, 50)), false, "still ahead of the logs");
+        eq(T.bookmarkPassed(bm(140, 1)), false, "set after the last log: going back was on purpose");
+        eq(T.bookmarkPassed(bm(140, 50, { format: "audio" })), false, "minutes don't compare with a page");
+      });
+      test("cards show one action; everything else is in the menu", function () {
+        [["reading", "log"], ["want", "start"], ["dnf", "detail"]].forEach(function (p) {
+          eq(T.bookActions(norm1({ title: "X", status: p[0] }), false).shown, [p[1]], p[0]);
+        });
+        eq(T.bookActions(norm1({ title: "X", status: "finished" }), false).shown, ["rate"], "unrated");
+        eq(T.bookActions(norm1({ title: "X", status: "finished", rating: 4 }), false).shown, ["detail"], "rated");
+        ["reading", "want", "finished", "dnf"].forEach(function (st) {
+          [true, false].forEach(function (page) {
+            var a = T.bookActions(norm1({ title: "X", status: st }), page), all = a.shown.concat(a.more);
+            assert(all.indexOf("edit") >= 0 && all.indexOf("delete") >= 0, st + " can be edited and removed");
+            eq(new Set(all).size, all.length, st + " lists nothing twice");
+          });
+        });
+        eq(T.bookActions(again(), true).more.indexOf("dnf"), -1, "a re-read can't become did-not-finish");
+        assert(T.bookActions(again(), true).more.indexOf("stop-reread") >= 0, "it can be stopped");
+      });
+      var rereadW = await T.loadWrapped();
+      test("Wrapped's fastest read ignores a start date moved by a re-read", function () {
+        var y = 2025, at = function (m, d) { return new Date(y, m, d, 12).toISOString(); };
+        var mk = function (id, from, to, over) {
+          return norm1(Object.assign({ id: id, title: id, status: "finished", totalPages: 200, startedAt: at(from[0], from[1]), finishedAt: at(to[0], to[1]), finishHistory: [{ date: at(to[0], to[1]), rating: null }], logs: [{ id: id + "l", date: at(from[0], from[1]), pages: 200, minutes: 30 }] }, over || {}));
+        };
+        var books = [mk("Six", [1, 1], [1, 7]), mk("Nine", [3, 1], [3, 10]), mk("Again", [5, 1], [5, 20], { status: "reading", startedAt: at(9, 1) })];
+        var f = rereadW.wrappedYear(books, null, y, new Date(y, 11, 20));
+        eq(f.fastest && f.fastest.book.title, "Six", "fastest");
+        eq(f.fastest && f.fastest.days, 6, "days");
+      });
+
+      // --- profiles ----------------------------------------------------------
+      var shelf = T.normalize({ books: [
+        { id: "r1", title: "Reading A", author: "A", status: "reading", totalPages: 200, startedAt: ago(9), logs: [{ id: "x", date: ago(1), pages: 50 }], review: "SECRET", coverUrl: "https://covers.openlibrary.org/b/id/1-L.jpg" },
+        { id: "r2", title: "Reading B", author: "B", status: "reading", totalPages: 0, startedAt: ago(3), coverUrl: "https://tracker.example/x.png", location: "SECRET", journal: [{ id: "j", text: "SECRET" }] },
+        { id: "f1", title: "Loved", author: "C", status: "finished", rating: 5, finishedAt: new Date(2026, 5, 1).toISOString(), lentTo: "SECRET", quotes: [{ id: "q", text: "SECRET" }] },
+        { id: "f2", title: "Older", author: "D", status: "finished", finishedAt: new Date(2019, 5, 1).toISOString() },
+        { id: "w1", title: "SECRET wish", status: "want" },
+      ] }).books;
+      var prefs = function (over) { return Object.assign({ hidden: [], favourites: [], showReading: true, showStats: true }, over || {}); };
+      test("a profile shows the books, numbers and favourites it says it does", function () {
+        var c = T.profileCard(shelf, prefs({ favourites: ["f1", "gone"] }), new Date(2026, 11, 20));
+        eq(c.reading.map(function (b) { return [b.title, b.pct]; }), [["Reading A", 25], ["Reading B", null]], "most recently read first, no made-up progress");
+        eq(c.favourites, [{ title: "Loved", author: "C", cover: "" }], "a favourite no longer on the shelf is skipped");
+        eq(c.stats, { read: 2, year: 2026, readThisYear: 1 }, "stats");
+      });
+      test("nothing private reaches a profile", function () {
+        var json = JSON.stringify(T.profileCard(shelf, prefs({ favourites: ["f1"] })));
+        assert(json.indexOf("SECRET") < 0, "notes, quotes, lending, location and wishes stay out: " + json);
+        assert(json.indexOf("tracker.example") < 0, "a cover other readers' browsers would fetch comes from the usual hosts only");
+        eq(Object.keys(JSON.parse(json).reading[0]), ["title", "author", "cover", "pct"], "only these fields");
+      });
+      test("hiding a book or a section takes it off the profile", function () {
+        eq(T.profileCard(shelf, prefs({ hidden: ["r1"] })).reading.map(function (b) { return b.title; }), ["Reading B"], "one book hidden");
+        var c = T.profileCard(shelf, prefs({ showReading: false, showStats: false }));
+        eq([c.reading, c.stats], [[], null], "sections off");
+      });
+      test("a profile picture can only be a plain JPEG", function () {
+        eq(T.safeAvatar("data:image/jpeg;base64,/9j/4AAQ"), "data:image/jpeg;base64,/9j/4AAQ", "jpeg");
+        ["data:image/svg+xml;base64,PHN2Zz4=", "https://x.example/a.jpg", 'data:image/jpeg;base64,AA" onerror="x', "", null].forEach(function (v) { eq(T.safeAvatar(v), "", String(v)); });
+        var el = new DOMParser().parseFromString(T.avatarHTML({ name: "<b>mira", avatar: "" }), "text/html").querySelector(".avatar-ph");
+        eq(el.textContent, "<", "a name is text, never markup");
+      });
+      var wide = document.createElement("canvas"); wide.width = 900; wide.height = 400;
+      var wctx = wide.getContext("2d"); wctx.fillStyle = "#c00"; wctx.fillRect(0, 0, 900, 400); wctx.fillStyle = "#0a0"; wctx.fillRect(250, 0, 400, 400);
+      // Not toBlob: it waits for an idle moment that headless virtual time never gives it.
+      var blobOf = function (url) { var p = url.split(","), b = atob(p[1]), a = new Uint8Array(b.length); for (var i = 0; i < b.length; i++) a[i] = b.charCodeAt(i); return new Blob([a], { type: p[0].slice(5).split(";")[0] }); };
+      var made = await T.makeAvatar(blobOf(wide.toDataURL("image/png")));
+      var madeBmp = await createImageBitmap(blobOf(made));
+      test("a picture becomes a small square JPEG from its middle", function () {
+        assert(/^data:image\/jpeg/.test(made) && made.length < 90000, "small jpeg, " + made.length);
+        eq([madeBmp.width, madeBmp.height], [320, 320], "square");
+        var c = document.createElement("canvas"); c.width = c.height = 320; var x = c.getContext("2d"); x.drawImage(madeBmp, 0, 0);
+        [[4, 160], [160, 160], [315, 160]].forEach(function (p) { var d = x.getImageData(p[0], p[1], 1, 1).data; assert(d[1] > 120 && d[0] < 80, "middle part only at " + p + ": " + Array.from(d)); });
+      });
+      test("only a reader with an open profile gets a name to tap", function () {
+        var name = function (over) { return new DOMParser().parseFromString(T.recCardHTML(Object.assign({ id: "r", book_title: "X", created_by: "u-1", created_name: "Ana Smith" }, over)), "text/html").querySelector("[data-reader]"); };
+        eq(name({ has_profile: true }).dataset.reader, "u-1", "opens theirs");
+        eq(name({ has_profile: true }).textContent, "Ana", "first name");
+        eq(name({ has_profile: false }), null, "private");
+        eq(name({ has_profile: true, mine: true }), null, "your own");
+      });
+
+      // --- dates, files and matches that used to go wrong --------------------
+      test("a picked day is that day here, and an unchanged one keeps its time", function () {
+        eq(T.localDay(new Date(2026, 0, 1, 0, 30)), "2026-01-01", "half past midnight is already the new day");
+        eq(T.localDay(new Date(T.pickedDay("2020-05-03"))), "2020-05-03", "same day back");
+        eq(new Date(T.pickedDay("2020-05-03")).getHours(), 12, "noon");
+        var was = new Date(2020, 4, 3, 21, 15).toISOString();
+        eq(T.pickedDay("2020-05-03", was), was, "left alone");
+        eq(new Date(T.pickedDay("2020-05-03", null, true)).getHours(), 0, "a start that has to include its morning");
+        assert(Math.abs(new Date(T.pickedDay(T.localDay(new Date()))) - Date.now()) < 5000, "today is now");
+      });
+      test("an edit is newer than a version from a device whose clock runs fast", function () {
+        var now = Date.UTC(2026, 11, 22, 12, 3), fast = "2026-12-22T12:10:00.000Z";
+        eq(T.nextStamp(now, null, null), "2026-12-22T12:03:00.000Z", "the clock, normally");
+        assert(T.nextStamp(now, fast, null) > fast, "later than the shelf it changes");
+        assert(T.nextStamp(now, "", fast) > fast, "and than the version last agreed on");
+      });
+      test("an untouched shelf has no date, one with books always does", function () {
+        eq(T.normalize({}).updatedAt, "", "nothing to send");
+        assert(T.normalize({ books: [{ title: "X" }] }).updatedAt, "saved before shelves were dated");
+      });
+      test("only a bookshelf file can replace the bookshelf", function () {
+        eq(T.shelfInFile({ name: "x" }), null, "some other JSON");
+        eq(T.shelfInFile(null), null, "null");
+        eq(T.shelfInFile([1, 2]), null, "a list");
+        eq(T.shelfInFile({ books: [{ title: "Emma" }] }).books[0].title, "Emma", "plain backup");
+        eq(T.shelfInFile({ kind: "enkelas-full-backup", state: { books: [{ title: "Emma" }] } }).books[0].title, "Emma", "full backup");
+        eq(T.shelfInFile({ kind: "enkelas-full-backup" }), null, "a full backup without its shelf");
+      });
+      test("an ePub is linked to its own book or to none", function () {
+        var shelf = [{ id: "it", title: "It", author: "Stephen King" }, { id: "dune", title: "Dune (Dune, #1)", author: "Herbert, Frank" },
+          { id: "sap", title: "Sapiens", author: "Yuval Noah Harari" }, { id: "sw", title: "Star Wars: Thrawn", author: "Timothy Zahn" }, { id: "na", title: "Emma", author: "" }];
+        eq(T.epubMatch("The Kite Runner", "Khaled Hosseini", shelf), "", "'it' inside another title");
+        eq(T.epubMatch("Dune", "Frank Herbert", shelf), "dune", "series tail and name order aside");
+        eq(T.epubMatch("Sapiens: A Brief History of Humankind", "Yuval Noah Harari", shelf), "sap", "subtitle on one side");
+        eq(T.epubMatch("Star Wars: Heir to the Empire", "Timothy Zahn", shelf), "", "two books that share the first half");
+        eq(T.epubMatch("It", "Alexa Chung", shelf), "", "same title, another author");
+        eq(T.epubMatch("Emma", "Jane Austen", shelf), "", "unsure");
+      });
+      var findPassage = (await import("./reader.js")).findPassage;
+      test("a highlight across paragraphs is found again", function () {
+        eq(findPassage("One end.Next start here.", "end.Next", 0), [4, 12], "as saved now");
+        eq(findPassage("One end.Next start here.", "end.\n\nNext start", 0), [4, 18], "as saved before");
+        eq(findPassage("a b. a  b. a b", "a\nb", 12), [11, 14], "the nearest one");
+        eq(findPassage("One (end)", "gone\n\nmissing", 0), null, "not there");
+        eq(findPassage("x (a+b)* y", "(a+b)*\ny", 0), [2, 10], "punctuation is only text");
+      });
+      test("somebody else's post can be reported, your own removed", function () {
+        var has = function (mine, sel) { return !!new DOMParser().parseFromString(T.recCardHTML({ id: "r", book_title: "X", created_by: "u", created_name: "Ana", mine: mine }), "text/html").querySelector(sel); };
+        eq([has(false, "[data-rec-more]"), has(false, "[data-rec-del]")], [true, false], "theirs");
+        eq([has(true, "[data-rec-more]"), has(true, "[data-rec-del]")], [false, true], "yours");
+      });
+
+      // --- icons and the book page -------------------------------------------
+      // Synchronous on purpose: fetch() can stall for good under headless virtual time.
+      var fileText = function (f) { var x = new XMLHttpRequest(); x.open("GET", f, false); x.send(); return x.responseText; };
+      var pageSrc = fileText("./index.html");
+      var appSrc = ["./app.js", "./reader.js", "./wrapped.js"].map(fileText).join("\n");
+      test("every icon the page asks for exists", function () {
+        var asked = Array.from(pageSrc.matchAll(/data-ico="([^"]*)"/g)).map(function (m) { return m[1]; });
+        assert(asked.length > 50, "found the placeholders: " + asked.length);
+        eq(asked.filter(function (n) { return !T.isIcon(n); }), [], "unknown names");
+      });
+      test("no emoji are left as icons", function () {
+        // Moods and club reactions are feelings, not icons. The last one cleans up old session notes.
+        var fine = /[😍😊🤯😐😴😢😱❤😂👀]|\^📖/gu;
+        var rx = /[\u{1F300}-\u{1FAFF}\u2600-\u2604\u2607-\u27BF\u2B00-\u2BFF\u23E9-\u23FA\uFF0B]/u;
+        [["index.html", pageSrc.replace(/<!--[\s\S]*?-->/g, "")], ["scripts", appSrc.replace(/\/\*[\s\S]*?\*\//g, "")]].forEach(function (p) {
+          var bad = p[1].split("\n").filter(function (l) { return !/^\s*(\/\/|\*)/.test(l) && rx.test(l.replace(/\/\/ .*$/, "").replace(fine, "")); });
+          eq(bad.map(function (l) { return l.trim().slice(0, 90); }), [], p[0]);
+        });
+      });
+      test("a book opens on the notes it has", function () {
+        eq(T.firstBookTab(norm1({ title: "X" })), "journal", "nothing yet");
+        eq(T.firstBookTab(norm1({ title: "X", logs: [{ pages: 5 }] })), "journal", "sessions alone don't count as notes");
+        eq(T.firstBookTab(norm1({ title: "X", quotes: [{ text: "a" }], vocab: [{ word: "b" }] })), "quotes", "first kind with something in it");
+      });
+      test("progress is said in the words that fit the book", function () {
+        var said = function (b) { return T.bookProgress(norm1(b)).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(); };
+        eq(said({ title: "X", status: "reading", totalPages: 200, startedAt: ago(3), logs: [{ date: ago(1), pages: 50 }] }), "Page 50 of 200 25% 150 pages to go", "reading");
+        eq(said({ title: "X", status: "reading", format: "audio", totalPages: 600, logs: [{ date: ago(1), pages: 60 }] }), "60 of 600 min 10% 540 min to go", "audiobook");
+        eq(said({ title: "X", status: "reading", logs: [{ date: ago(1), pages: 50 }] }), "Page 50", "length unknown: no made-up percentage");
+        assert(said(again()).indexOf("Reading it again · Page 40 of 300 13%") === 0, "a re-read starts over: " + said(again()));
+        eq(said({ title: "X", status: "want", totalPages: 320 }), "On your want to read list · 320 pages", "want");
+        eq(said({ title: "X", status: "dnf", totalPages: 300, logs: [{ date: ago(9), pages: 90 }] }), "Set aside at page 90 of 300", "set aside");
+      });
+      test("text a reader typed is never markup on the book page", function () {
+        var d = document.createElement("div");
+        d.innerHTML = T.bookFacts(norm1({ title: "X", status: "reading", seriesName: "<b>s", lentTo: "<b>l", bookmark: { page: 3, note: "<b>n" }, tags: ["<b>t"] }));
+        eq(d.querySelectorAll("b").length, 0, "escaped");
+        assert(d.textContent.indexOf("<b>n") > 0, "and shown as typed");
       });
 
       // --- render results ----------------------------------------------------

@@ -104,6 +104,8 @@ CREATE INDEX IF NOT EXISTS idx_rec_votes_rec ON rec_votes(rec_id);
 CREATE INDEX IF NOT EXISTS idx_rec_votes_uid ON rec_votes(uid);
 -- The board is paged by recency, so give the ORDER BY an index to walk.
 CREATE INDEX IF NOT EXISTS idx_recs_created ON recs(created_at DESC);
+-- First names only: the board is public, and older posts stored the full name.
+UPDATE recs SET created_name = substr(trim(created_name), 1, instr(trim(created_name), ' ') - 1) WHERE instr(trim(created_name), ' ') > 0;
 
 -- Moderation ----------------------------------------------------------------
 -- The community board is public user-generated content, so it needs the three
@@ -114,7 +116,7 @@ CREATE INDEX IF NOT EXISTS idx_recs_created ON recs(created_at DESC);
 
 CREATE TABLE IF NOT EXISTS reports (
   id           TEXT PRIMARY KEY,
-  kind         TEXT NOT NULL,            -- 'rec' | 'comment'
+  kind         TEXT NOT NULL,            -- 'rec' | 'comment' | 'profile' (target_id = its uid)
   target_id    TEXT NOT NULL,
   target_uid   TEXT,                      -- author at report time, for the review queue
   reporter_uid TEXT NOT NULL,
@@ -141,3 +143,21 @@ CREATE TABLE IF NOT EXISTS blocks (
   PRIMARY KEY (uid, blocked_uid)
 );
 CREATE INDEX IF NOT EXISTS idx_blocks_uid ON blocks(uid);
+
+-- Reader profiles -----------------------------------------------------------
+-- What a reader chooses to show other signed-in readers. Private until they
+-- turn it on. `card` is the exact snapshot others see (books being read,
+-- favourites, a few numbers), written by the reader's own app: the server never
+-- opens the private shelf in KV to build one, so nothing can leak out of it that
+-- wasn't put here on purpose. Going private erases the card.
+CREATE TABLE IF NOT EXISTS profiles (
+  uid        TEXT PRIMARY KEY,
+  name       TEXT NOT NULL,              -- the name shown to others, not the account's full name
+  bio        TEXT NOT NULL DEFAULT '',
+  avatar     TEXT NOT NULL DEFAULT '',   -- small JPEG as a data: URL, resized by the client
+  is_public  INTEGER NOT NULL DEFAULT 0,
+  card       TEXT,                       -- JSON: { reading, favourites, stats }
+  prefs      TEXT,                       -- JSON, owner only: hidden books, favourites, switches
+  updated_at TEXT NOT NULL,
+  hidden     INTEGER NOT NULL DEFAULT 0  -- taken down by reports; only moderation clears it
+);
