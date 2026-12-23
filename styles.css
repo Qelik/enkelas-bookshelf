@@ -135,6 +135,11 @@ button { font-family: var(--sans); cursor: pointer; border: none; }
    so it never overlaps the modal's footer buttons. */
 body:has(.modal-backdrop:not([hidden])) .bottom-nav { display: none; }
 
+/* iOS can leave the page pushed up after the keyboard has gone. Bring what's
+   pinned to the screen back to its place (checkPins in src/app.ts). */
+html.pins-off body::before,
+html.pins-off :is(.bottom-nav, .toast-stack, .modal-backdrop, #reader-overlay, .auth-gate, .wrapped) { translate: 0 var(--pin-shift); }
+
 /* ---------- Views ---------- */
 main { padding: 18px 28px calc(88px + env(safe-area-inset-bottom, 0px)); }
 .view-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 8px 0 18px; flex-wrap: wrap; }

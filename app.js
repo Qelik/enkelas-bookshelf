@@ -69,7 +69,7 @@ const REPLACED_KEY = "enkelas-bookshelf-replaced";
 // this device. Offered back only to that account; never mixed into another.
 const ASIDE_KEY = "enkelas-bookshelf-aside";
 const SCHEMA_VERSION = 1;
-const APP_VERSION = "2026.12.22.4"; // bump alongside the sw.js CACHE version on each release
+const APP_VERSION = "2026.12.22.5"; // bump alongside the sw.js CACHE version on each release
 const DAY = 86400000;
 // URL of the Cloudflare sync worker. Empty = no accounts/sync (app stays fully local).
 // Set after deploy; a per-device override can be set via localStorage "enkelas-sync-api".
@@ -3981,7 +3981,7 @@ function closeBookPage() {
     // Restore where you were in the list. Double-rAF: iOS applies its own
     // (now-disabled) scroll handling on popstate a frame late, and the list
     // needs a layout pass before the offset exists.
-    requestAnimationFrame(() => requestAnimationFrame(() => window.scrollTo(0, bookReturnScroll)));
+    requestAnimationFrame(() => requestAnimationFrame(() => scrollPage(bookReturnScroll)));
 }
 function goBackFromBook() {
     // If we pushed the #book/<id> entry ourselves, real history.back() keeps
@@ -8554,6 +8554,81 @@ function dismissModals() {
     closeModals();
     return true;
 }
+// ---- The keyboard leaves the screen as it found it ---------------------------
+// With the keyboard up, iOS slides the whole page along, the page behind a dialog
+// included, and everything pinned to the screen goes with it. It doesn't always
+// slide it back: the bottom bar then hangs in the middle of the screen, as far up
+// as the page was pushed (visualViewport.offsetTop stays above 0).
+/** Scroll the page, never past its end: iOS shifts what's pinned by the excess. */
+function scrollPage(y) {
+    window.scrollTo(0, Math.max(0, Math.min(y, document.documentElement.scrollHeight - window.innerHeight)));
+}
+function typing() {
+    const a = document.activeElement;
+    return a instanceof HTMLTextAreaElement || (a instanceof HTMLInputElement && !/^(checkbox|radio|range|file|button|submit)$/.test(a.type));
+}
+let pinTimer = null, pinNudged = false, touching = false, lastTouch = 0;
+/** How far what's pinned has to move to be in its place again. */
+function setPinShift(px) {
+    document.documentElement.classList.toggle("pins-off", px > 0);
+    document.documentElement.style.setProperty("--pin-shift", px + "px");
+}
+function checkPins() {
+    const v = window.visualViewport;
+    if (touching) {
+        checkPinsSoon();
+        return;
+    } // a page pulled past its end looks the same
+    const off = !typing() && Math.abs(v.scale - 1) < 0.02 ? Math.round(v.offsetTop) : 0;
+    if (off > 1 && !pinNudged) {
+        // A real scroll, however small, can be enough for iOS to put it right itself.
+        pinNudged = true;
+        const y = window.scrollY;
+        scrollPage(y > 0 ? y - 1 : 1);
+        scrollPage(y);
+        checkPinsSoon();
+        return;
+    }
+    if (off <= 1)
+        pinNudged = false;
+    setPinShift(off > 1 ? off : 0);
+}
+function checkPinsSoon() { clearTimeout(pinTimer); pinTimer = setTimeout(checkPins, 300); } // once nothing moves any more
+function setupPins() {
+    document.addEventListener("touchstart", () => { touching = true; lastTouch = Date.now(); }, { passive: true });
+    ["touchend", "touchcancel"].forEach((t) => document.addEventListener(t, (e) => { touching = e.touches.length > 0; }, { passive: true }));
+    const v = window.visualViewport;
+    if (!v)
+        return;
+    const moved = () => { if (v.offsetTop <= 1)
+        setPinShift(0); checkPinsSoon(); };
+    v.addEventListener("resize", moved);
+    v.addEventListener("scroll", moved);
+    document.addEventListener("focusout", checkPinsSoon);
+    document.addEventListener("visibilitychange", checkPinsSoon); // back from another app
+    document.addEventListener("focusin", () => { if (typing())
+        setPinShift(0); });
+}
+// Where the page was when a dialog opened over it, so typing in one doesn't leave
+// the reader somewhere else on the page behind it.
+let layerSpot = null;
+function pagePlace() { return activeView + (activeView === "book" ? ":" + currentDetailId : ""); }
+function keepSpot() {
+    if (layerOpen()) {
+        layerSpot = layerSpot || { place: pagePlace(), y: window.scrollY };
+        return;
+    }
+    const spot = layerSpot, closedAt = Date.now();
+    layerSpot = null;
+    if (!spot)
+        return;
+    const back = () => {
+        if (!layerOpen() && spot.place === pagePlace() && lastTouch <= closedAt && Math.abs(window.scrollY - spot.y) > 1)
+            scrollPage(spot.y);
+    };
+    back();
+    setTimeout(back, 400); // iOS moves the page once more as the keyboard goes
+}
 // ---- Back closes what's on top ----------------------------------------------
 // On a phone, Back means "close this". A dialog, the eReader and Wrapped are not
 // pages, so while any of them is open there is one extra history entry (a
@@ -8592,7 +8667,7 @@ function setupLayerHistory() {
         }
         catch (e) { /* sandboxed */ }
     }
-    const watch = new MutationObserver(syncLayer);
+    const watch = new MutationObserver(() => { keepSpot(); syncLayer(); });
     $$(".modal-backdrop, #reader-overlay, #wrapped").forEach((el) => watch.observe(el, { attributes: true, attributeFilter: ["hidden"] }));
 }
 /** Close whatever is on top. Nothing happens for a question that needs an answer. */
@@ -8676,6 +8751,11 @@ function closeModals() {
     resetTimer(false); // keep a running session alive so it can resume on reopen
     stopClubPoll(); // also closes any open club WebSocket
     modalDirty = false;
+    // Let go of the field first. Hiding one that's being typed in is how iOS loses
+    // track of the keyboard.
+    const field = document.activeElement;
+    if (field && field.closest(".modal-backdrop:not([data-locked])"))
+        field.blur();
     // A locked modal is a question the app is waiting on (askChoice); closing it
     // from under the await would leave that sync hanging. Only an answer closes it.
     $$(".modal-backdrop:not([data-locked])").forEach((m) => (m.hidden = true));
@@ -9005,7 +9085,7 @@ function goToTab(view) {
         return;
     }
     switchView(view);
-    window.scrollTo(0, viewScroll[view] || 0);
+    scrollPage(viewScroll[view] || 0);
 }
 function switchView(view) {
     const changed = view !== activeView;
@@ -9729,6 +9809,7 @@ function init() {
     $("#btn-book-back").addEventListener("click", goBackFromBook);
     window.addEventListener("popstate", onPopState);
     setupLayerHistory();
+    setupPins();
     if (!supportsFS)
         $("#btn-connect-file").style.display = "none";
     // We restore list scroll positions ourselves when leaving a book page —
