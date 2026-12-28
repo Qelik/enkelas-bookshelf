@@ -161,3 +161,14 @@ CREATE TABLE IF NOT EXISTS profiles (
   updated_at TEXT NOT NULL,
   hidden     INTEGER NOT NULL DEFAULT 0  -- taken down by reports; only moderation clears it
 );
+
+-- The readable part of a profile link (#reader/pia-lark). Made from the name on
+-- the profile, with a number when it's taken. The newest one is the link handed
+-- out; a few older ones keep working after a change of name. Links with the uid
+-- work with or without this table.
+CREATE TABLE IF NOT EXISTS profile_handles (
+  handle     TEXT PRIMARY KEY,           -- a-z, 0-9 and single dashes
+  uid        TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_profile_handles_uid ON profile_handles(uid);

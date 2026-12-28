@@ -73,7 +73,7 @@ const REPLACED_KEY = "enkelas-bookshelf-replaced";
 // this device. Offered back only to that account; never mixed into another.
 const ASIDE_KEY = "enkelas-bookshelf-aside";
 const SCHEMA_VERSION = 1;
-const APP_VERSION = "2026.12.28.2"; // bump alongside the sw.js CACHE version on each release
+const APP_VERSION = "2026.12.28.3"; // bump alongside the sw.js CACHE version on each release
 const DAY = 86400000;
 // URL of the Cloudflare sync worker. Empty = no accounts/sync (app stays fully local).
 // Set after deploy; a per-device override can be set via localStorage "enkelas-sync-api".
@@ -5348,7 +5348,8 @@ let readerShown: { uid: string; name: string; books: ProfileBook[] } | null = nu
 function readerUrl(uid: string) { return /^https?:/.test(location.protocol) ? location.origin + location.pathname + "#reader/" + encodeURIComponent(uid) : ""; }
 async function openReader(uid: string) {
   if (!uid || !syncEnabled()) return;
-  if (auth && auth.user && auth.user.id === uid) { closeModals(); goToTab("profile"); return; }
+  const own = () => { closeModals(); goToTab("profile"); };
+  if (auth && auth.user && auth.user.id === uid) { own(); return; }
   readerShown = null;
   $("#reader-title").textContent = "Reader";
   $("#reader-body").innerHTML = `<p class="muted">Loading…</p>`;
@@ -5356,6 +5357,7 @@ async function openReader(uid: string) {
   let msg = "Couldn't load this profile. Check your connection.";
   try {
     const { res, data } = await apiFetch("/api/profiles/" + encodeURIComponent(uid), { method: "GET" });
+    if (res.ok && data && data.mine) { own(); return; } // a readable link to yourself
     if (res.ok && data && data.profile) { drawReader(data.profile, data.recs || [], false); return; }
     if (res.status === 404) msg = "This profile isn't available. It may be private.";
     if (res.status === 503) msg = "Profiles aren't switched on yet.";
@@ -5459,14 +5461,16 @@ async function renderBlocked() {
   } catch (e: any) { box.innerHTML = ""; }
 }
 // Links to a profile. Signed out, it waits for the sign-in like a club invite.
+/** Who a link points at: the name in it, or the id that older links carry. */
+function readerInHash(hash: string) { return (/^#reader\/([A-Za-z0-9-]{2,64})$/.exec(hash) || [])[1] || ""; }
 function maybeReaderLink() {
-  const m = (location.hash || "").match(/^#reader\/([A-Za-z0-9-]{8,64})$/);
-  if (!m) return false;
+  const id = readerInHash(location.hash || "");
+  if (!id) return false;
   histCleanHash();
   if (!syncEnabled()) return true;
-  if (auth) openReader(m[1]);
+  if (auth) openReader(id);
   else {
-    try { localStorage.setItem(PENDING_READER_KEY, m[1]); } catch (e: any) { /* ignore */ }
+    try { localStorage.setItem(PENDING_READER_KEY, id); } catch (e: any) { /* ignore */ }
     toast("user", "Sign in to see this reader", "Profiles are only shown to people with an account.");
   }
   return true;
@@ -5478,7 +5482,7 @@ function maybePendingReader() {
 }
 async function shareProfile() {
   const uid = auth && auth.user && auth.user.id;
-  const url = uid ? readerUrl(uid) : "";
+  const url = uid ? readerUrl((myProfile && myProfile.handle) || uid) : "";
   if (!url) { toast("info-circle", "No link yet", "Sign out and in again, then try once more."); return; }
   if (navigator.share) {
     try { await navigator.share({ title: profileDefaults().name + " on Bookshelf", url }); return; }
@@ -8414,7 +8418,7 @@ export const BookshelfAPI = {
 window.BookshelfAPI = BookshelfAPI; // kept on window for console + backwards-compat
 
 // Pure(ish) helpers exposed for the no-build test harness (tests.html).
-window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, nextHintHTML, discoverQueries, discoverPicks, discoverTitleKey, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, shelfVerdict, seriesMatches, parseSeriesString, derived, Spines, loadShelfie, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, readMatchers, recIsRead, holdMovedTooFar, sameAccount, tokenExpired, looksLikeLapsedSession, signInAction, droppedBooks, sameShelf, loadWrapped, wrappedDefaultYear, wrappedBannerYear, coverHTML, recCardHTML, ico, isIcon, isRereading, firstBookTab, bookProgress, bookFacts, hasFinished, currentPages, pagesBefore, estimateFinish, bookmarkPassed, bookActions, profileCard, localDay, pickedDay, nextStamp, shelfInFile, epubMatch, sameTitle, safeAvatar, avatarHTML, makeAvatar, finishDates, calendarDays, monthCells };
+window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, nextHintHTML, discoverQueries, discoverPicks, discoverTitleKey, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, shelfVerdict, seriesMatches, parseSeriesString, derived, Spines, loadShelfie, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, readMatchers, recIsRead, holdMovedTooFar, sameAccount, tokenExpired, looksLikeLapsedSession, signInAction, droppedBooks, sameShelf, loadWrapped, wrappedDefaultYear, wrappedBannerYear, coverHTML, recCardHTML, ico, isIcon, isRereading, firstBookTab, bookProgress, bookFacts, hasFinished, currentPages, pagesBefore, estimateFinish, bookmarkPassed, bookActions, profileCard, localDay, pickedDay, nextStamp, shelfInFile, epubMatch, sameTitle, safeAvatar, avatarHTML, makeAvatar, finishDates, calendarDays, monthCells, readerInHash };
 
 document.addEventListener("DOMContentLoaded", init);
 // The reader used to wire up here too; it now loads on first use (see loadReader).
