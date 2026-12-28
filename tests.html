@@ -1669,6 +1669,10 @@
         eq(name({ has_profile: false }), null, "private");
         eq(name({ has_profile: true, mine: true }), null, "your own");
       });
+      test("a profile link works with a name and with the older id", function () {
+        eq(["#reader/pia-lark", "#reader/ana", "#reader/ba458e91-2600-4146-af0e-12a02088230b"].map(T.readerInHash), ["pia-lark", "ana", "ba458e91-2600-4146-af0e-12a02088230b"], "both");
+        eq(["", "#reader/", "#reader/a/b", "#reader/<b>", "#club/pia-lark"].map(T.readerInHash), ["", "", "", "", ""], "nothing else");
+      });
 
       // --- dates, files and matches that used to go wrong --------------------
       test("a picked day is that day here, and an unchanged one keeps its time", function () {

@@ -200,6 +200,8 @@ export interface ProfileCard {
 /** The owner's choices; other readers never receive these. Book ids. */
 export interface ProfilePrefs { hidden: string[]; favourites: string[]; showReading: boolean; showStats: boolean }
 export interface MyProfile {
+  /** The name in the profile's link. "" or missing: the link carries the uid. */
+  handle?: string;
   name: string;
   bio: string;
   /** A small JPEG as a data: URL, or "". */

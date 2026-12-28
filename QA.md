@@ -129,5 +129,6 @@ _When everything above passes on both an iPhone and an Android device, it's read
 - [ ] Set a picture, name and a line about you, pick favourites, hide one book you're reading, then switch it on. From the second account, tap the name on the Community board: the picture and favourites are there, the hidden book is not.
 - [ ] Log pages on the first account, wait a few seconds, reopen it from the second: progress has moved.
 - [ ] **＋ Want to read** on someone's book adds it to your own list.
+- [ ] **Share link** gives a link with your name in it (`#reader/pia-lark`), and it opens from the second account. Change your name: the new link has the new name, and the old link still opens.
 - [ ] Switch it off: the second account can't open it any more.
 - [ ] Report and Block both work from someone's profile; Profile → Account & sync lists who you've blocked, with **Unblock**.

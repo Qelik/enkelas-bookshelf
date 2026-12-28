@@ -112,6 +112,9 @@ cd sync-worker && npx wrangler d1 execute enkelas-clubs --remote --file schema-c
 Reader profiles need the `profiles` table (22 December 2026). Until it exists the app says
 profiles aren't switched on yet; the board, clubs and syncing carry on as before.
 
+Readable profile links (`#reader/pia-lark`) need the `profile_handles` table (28 December 2026).
+Until it exists links carry the reader's id, and those keep working afterwards too.
+
 ### ALLOWED_ORIGINS (optional)
 
 Comma-separated list of origins allowed to call the API, e.g.

@@ -706,6 +706,8 @@ async function purgeUserFromCommunity(env: Env, ctx: ExecutionContext | null, ui
   // the profiles table yet, one missing table would fail the whole deletion.
   try { await env.CLUBS_DB.prepare("DELETE FROM profiles WHERE uid=?1").bind(uid).run(); }
   catch (e) { if (!noProfilesTable(e)) throw e; }
+  try { await env.CLUBS_DB.prepare("DELETE FROM profile_handles WHERE uid=?1").bind(uid).run(); }
+  catch (e) { if (!noHandlesTable(e)) throw e; }
   const memberships = (await env.CLUBS_DB.prepare("SELECT club_id, role FROM members WHERE uid=?1").bind(uid).all()).results as any[] || [];
   const recCount = Number((await env.CLUBS_DB.prepare("SELECT COUNT(*) AS n FROM recs WHERE created_by=?1 AND deleted=0").bind(uid).first<any>()).n) || 0;
   const stmts: any[] = [];
@@ -1340,6 +1342,9 @@ const PROFILE_COVER_HOSTS = /^(covers\.openlibrary\.org|books\.google\.com|books
 /** True when the schema hasn't been applied yet: the feature is off, nothing is broken. */
 function noProfilesTable(e: unknown) { return /no such table: profiles/i.test(e instanceof Error ? e.message + " " + String((e as any).cause || "") : String(e)); }
 
+/** The same for the readable links: without their table, links carry the uid. */
+function noHandlesTable(e: unknown) { return /no such table: profile_handles/i.test(e instanceof Error ? e.message + " " + String((e as any).cause || "") : String(e)); }
+
 /** Which of the people picked by `uidSql` have a profile anyone signed in can open. */
 async function openProfiles(env: Env, uidSql: string, ...binds: unknown[]) {
   try {
@@ -1397,11 +1402,55 @@ function cleanPrefs(raw: any) {
   const ids = (v: unknown, max: number) => (Array.isArray(v) ? v : []).filter((x) => typeof x === "string" && x.length <= 64).slice(0, max);
   return { hidden: ids(raw && raw.hidden, 200), favourites: ids(raw && raw.favourites, CARD_FAVOURITES_MAX), showReading: !raw || raw.showReading !== false, showStats: !raw || raw.showStats !== false };
 }
-function ownProfile(row: any) {
-  return row ? { uid: row.uid, name: row.name, bio: row.bio, avatar: row.avatar, isPublic: !!row.is_public, hidden: !!row.hidden, card: parseJson(row.card), prefs: cleanPrefs(parseJson(row.prefs)) } : null;
+// ---- readable links: #reader/pia-lark instead of the uid ----
+const HANDLES_KEPT = 5;
+const UID_SHAPE = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const PLAIN_LETTERS: Record<string, string> = { "đ": "d", "ð": "d", "ł": "l", "ø": "o", "ß": "ss", "æ": "ae", "œ": "oe", "ı": "i", "þ": "th" };
+/** "Zoë Müller" → "zoe-muller". "" when too little of the name is left to
+ * read (another alphabet, emoji), or when it would pass for somebody's uid. */
+function handleFor(name: unknown) {
+  const s = String(name || "").toLowerCase().replace(/[đðłøßæœıþ]/g, (c) => PLAIN_LETTERS[c]).normalize("NFKD")
+    .replace(/[\u0300-\u036f'’]/g, "").replace(/[^a-z0-9]+/g, "-").slice(0, PROFILE_NAME_MAX).replace(/^-+|-+$/g, "");
+  return s.length < 2 || UID_SHAPE.test(s) ? "" : s;
+}
+/** The reader's link name, made on first use and again when they change their
+ * name. "" means the link carries the uid, which always works. The last few stay
+ * theirs, so a link they already sent someone survives a new name. */
+async function profileHandle(env: Env, uid: string, name: string) {
+  const base = handleFor(name);
+  if (!base) return "";
+  const fits = (h: string) => h === base || (h.startsWith(base + "-") && /^\d+$/.test(h.slice(base.length + 1)));
+  try {
+    const near = (await env.CLUBS_DB.prepare("SELECT handle, uid FROM profile_handles WHERE uid=?1 OR handle=?2 OR handle GLOB ?2 || '-[0-9]*' ORDER BY created_at DESC").bind(uid, base).all()).results as any[] || [];
+    const mine = near.filter((r) => r.uid === uid).map((r) => r.handle as string);
+    if (mine.length && fits(mine[0])) return mine[0];
+    const taken = new Set(near.filter((r) => r.uid !== uid).map((r) => r.handle));
+    const again = mine.find(fits); // back to an earlier name: the same link as then
+    for (let n = 1; n <= taken.size + 5; n++) {
+      const handle = again || (n === 1 ? base : base + "-" + n);
+      if (taken.has(handle)) continue;
+      // No change means somebody else got it since the read above: try the next one.
+      const put = await env.CLUBS_DB.prepare("INSERT INTO profile_handles (handle,uid,created_at) VALUES (?1,?2,?3) ON CONFLICT(handle) DO UPDATE SET created_at=excluded.created_at WHERE uid=excluded.uid")
+        .bind(handle, uid, new Date().toISOString()).run();
+      if (!put.meta.changes) continue;
+      await env.CLUBS_DB.prepare("DELETE FROM profile_handles WHERE uid=?1 AND handle NOT IN (SELECT handle FROM profile_handles WHERE uid=?1 ORDER BY created_at DESC LIMIT ?2)").bind(uid, HANDLES_KEPT).run();
+      return handle;
+    }
+  } catch (e) { if (!noHandlesTable(e)) throw e; }
+  return "";
+}
+/** Who a link is for: it carries a uid or a readable name. "" when it's nobody's. */
+async function linkedUid(env: Env, id: string) {
+  if (UID_SHAPE.test(id)) return id;
+  try { return String((await env.CLUBS_DB.prepare("SELECT uid FROM profile_handles WHERE handle=?1").bind(id.toLowerCase()).first<any>())?.uid || ""); }
+  catch (e) { if (noHandlesTable(e)) return ""; throw e; }
+}
+/** With the link name, which only a profile others can open needs. */
+async function ownProfile(row: any, env: Env) {
+  return row ? { uid: row.uid, handle: row.is_public ? await profileHandle(env, row.uid, row.name) : "", name: row.name, bio: row.bio, avatar: row.avatar, isPublic: !!row.is_public, hidden: !!row.hidden, card: parseJson(row.card), prefs: cleanPrefs(parseJson(row.prefs)) } : null;
 }
 async function profileMine(auth: { uid: string }, env: Env) {
-  return json({ profile: ownProfile(await env.CLUBS_DB.prepare("SELECT * FROM profiles WHERE uid=?1").bind(auth.uid).first<any>()) });
+  return json({ profile: await ownProfile(await env.CLUBS_DB.prepare("SELECT * FROM profiles WHERE uid=?1").bind(auth.uid).first<any>(), env) });
 }
 /** Save any part of it. Only the fields sent are touched, so the app refreshing
  * the card in the background can't undo an edit made on another device. The choices,
@@ -1457,11 +1506,12 @@ async function profileSave(request: Request, auth: { uid: string }, env: Env) {
   const out = await env.CLUBS_DB.batch(stmts);
   const row = (out[out.length - 1].results as any[])[0];
   if (!row) return json({ error: "Please add a name other readers will see." }, 400);
-  if (!out[out.length - 2].meta.changes) return json({ error: "Your profile was changed on another device. It's up to date here now, so please try again.", profile: ownProfile(row) }, 409);
-  return json({ ok: true, profile: ownProfile(row) });
+  if (!out[out.length - 2].meta.changes) return json({ error: "Your profile was changed on another device. It's up to date here now, so please try again.", profile: await ownProfile(row, env) }, 409);
+  return json({ ok: true, profile: await ownProfile(row, env) });
 }
-async function profileView(uid: string, auth: { uid: string }, env: Env) {
-  const p = await visibleProfile(env, uid, auth.uid);
+async function profileView(id: string, auth: { uid: string }, env: Env) {
+  const uid = await linkedUid(env, id);
+  const p = uid && await visibleProfile(env, uid, auth.uid);
   if (!p) return json({ error: "That profile isn't available." }, 404);
   const recs = (await env.CLUBS_DB.prepare(
     "SELECT id, category, book_title, book_author, cover_url, note FROM recs WHERE created_by=?1 AND deleted=0 ORDER BY created_at DESC LIMIT 10"
