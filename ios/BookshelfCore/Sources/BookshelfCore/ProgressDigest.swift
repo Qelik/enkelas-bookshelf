@@ -22,7 +22,8 @@ public struct ProgressDigest: Sendable {
     public let badges: [Badge]
     public let totalPagesRead: Double
     public let pagesGoal: (target: Int, done: Int)?
-    public let yearsWithReading: [Int]
+    /// Years with a Wrapped to open, newest first.
+    public let wrappedYears: [Int]
     /// Measured reading speed, or nil while there aren't enough timed sittings
     /// to claim one. Derived here with the rest: it walks every log too.
     public let pace: ReadingPace?
@@ -51,7 +52,7 @@ public struct ProgressDigest: Sendable {
             badges: state.badges(now: now, calendar: calendar),
             totalPagesRead: state.totalPagesRead,
             pagesGoal: state.pagesGoal,
-            yearsWithReading: state.yearsWithReading(calendar: calendar),
+            wrappedYears: state.wrappedYears(calendar: calendar),
             pace: state.readingPace(now: now, calendar: calendar),
             pagesPerDay: state.dailyPages(days: 30),
             pagesPerMonth: state.monthlyPages(months: 12),
@@ -71,7 +72,7 @@ public struct ProgressDigest: Sendable {
         badges: [],
         totalPagesRead: 0,
         pagesGoal: nil,
-        yearsWithReading: [],
+        wrappedYears: [],
         pace: nil,
         pagesPerDay: [],
         pagesPerMonth: [],

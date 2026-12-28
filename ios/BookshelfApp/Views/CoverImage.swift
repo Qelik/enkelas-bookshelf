@@ -52,6 +52,9 @@ final class CoverCache {
     /// placeholder first, which is the difference between "cached" and "instant".
     func ready(_ url: URL) -> UIImage? { decoded.object(forKey: url as NSURL) }
 
+    /// Whether asking for this cover would answer without the network.
+    func isSettled(_ url: URL) -> Bool { ready(url) != nil || missing.contains(url) }
+
     func image(for url: URL) async -> UIImage? {
         if let hit = ready(url) { return hit }
         if missing.contains(url) { return nil }

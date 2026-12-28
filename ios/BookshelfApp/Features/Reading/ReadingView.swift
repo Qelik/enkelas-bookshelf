@@ -30,6 +30,9 @@ struct ReadingView: View {
     /// warmed at launch — so this is usually a free lookup, and never a
     /// main-thread one.
     @State private var pace: ReadingPace?
+    /// Years with a Wrapped to open. From the same digest.
+    @State private var wrappedYears: [Int] = []
+    @State private var wrapped: WrappedFacts?
 
     var body: some View {
         // On an iPad the list and the book sit side by side; on a phone the book
@@ -136,7 +139,17 @@ struct ReadingView: View {
                 let fresh = await DigestCache.shared.make(from: store.state)
                 guard !Task.isCancelled else { return }
                 pace = fresh.pace
+                wrappedYears = fresh.wrappedYears
             }
+            .fullScreenCover(item: $wrapped) { WrappedView(facts: $0) }
+    }
+
+    /// All of December, when the year has something in it.
+    @ViewBuilder
+    private var wrappedBanner: some View {
+        if let year = WireState.wrappedBannerYear(), wrappedYears.contains(year) {
+            WrappedBanner(year: year) { wrapped = store.state.wrappedToOpen(year: year) }
+        }
     }
 
     @ViewBuilder
@@ -151,18 +164,27 @@ struct ReadingView: View {
                     .buttonStyle(.borderedProminent)
             }
                 .themedState()
+                .safeAreaInset(edge: .top, spacing: 0) { wrappedBanner.padding(.horizontal) }
         } else if let selection {
-            List(store.state.reading, id: \.id, selection: selection) { book in
-                BookRow(book: book, pace: pace)
-                    .tag(book.id)
-                    .swipeActions(edge: .leading) {
-                        Button("Log", systemImage: "plus.circle") { logging = book }
-                            .tint(accent)
-                    }
+            List(selection: selection) {
+                wrappedBanner
                     .themedPlainRows()
+                    .listRowSeparator(.hidden)
+                ForEach(store.state.reading, id: \.id) { book in
+                    BookRow(book: book, pace: pace)
+                        .tag(book.id)
+                        .swipeActions(edge: .leading) {
+                            Button("Log", systemImage: "plus.circle") { logging = book }
+                                .tint(accent)
+                        }
+                        .themedPlainRows()
+                }
             }
         } else {
             List {
+                wrappedBanner
+                    .themedPlainRows()
+                    .listRowSeparator(.hidden)
                 ForEach(store.state.reading, id: \.id) { book in
                     NavigationLink(value: book.id) {
                         BookRow(book: book, pace: pace)
