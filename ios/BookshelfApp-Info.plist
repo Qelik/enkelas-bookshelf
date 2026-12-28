@@ -44,6 +44,12 @@
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 
+	<!-- The only encryption here is Apple's own HTTPS and Keychain, which is
+	     exempt. Answering in the plist stops App Store Connect asking again on
+	     every upload. Revisit if the app ever ships its own cryptography. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+
 	<!-- Permits cleartext to local and link-local addresses only, so a
 	     self-hosted Worker or `wrangler dev` on a laptop can be pointed at with
 	     the enkelas-sync-api override. Does not weaken anything for the public

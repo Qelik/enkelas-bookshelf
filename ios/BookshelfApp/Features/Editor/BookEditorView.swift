@@ -310,6 +310,18 @@ struct RatingPicker: View {
             .imageScale(.large)
             .gesture(halfStarDrag)
         }
+        // One adjustable control: five separate images whose only gesture is a
+        // tap can't be operated with VoiceOver at all.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Rating")
+        .accessibilityValue(rating > 0 ? "\(JS.numberToString(rating)) out of 5" : "Not rated")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: rating = min(5, rating + 0.5)
+            case .decrement: rating = max(0, rating - 0.5)
+            @unknown default: break
+            }
+        }
     }
 
     private var halfStarDrag: some Gesture {

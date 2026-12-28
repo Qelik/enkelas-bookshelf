@@ -47,10 +47,11 @@ struct SettingsView: View {
                     Text("Exports use the same format as the web app's ⬇ Export, so a backup moves either way.")
                 }
 
-                Section {
+                Section("About") {
+                    Link("Privacy Policy", destination: LegalLinks.privacy)
+                    Link("Terms & Community Rules", destination: LegalLinks.terms)
+                    Link("Contact or report abuse", destination: LegalLinks.contact)
                     LabeledContent("Version", value: appVersion)
-                } footer: {
-                    Text("Reading stats and the built-in reader are still to come.")
                 }
             }
             .themedPage()

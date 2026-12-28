@@ -178,11 +178,16 @@ struct KeepsakeCard: View {
     let keepsake: BookKeepsake
     var forExport = false
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .title) private var titleSize = 30.0
+    /// The exported card is a fixed-width picture, so it never follows the text size.
+    private var columns: Int { !forExport && typeSize.isAccessibilitySize ? 1 : 3 }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(keepsake.title)
-                    .font(.system(size: 30, weight: .bold, design: .serif))
+                    .font(.system(size: forExport ? 30 : titleSize, weight: .bold, design: .serif))
                     .lineLimit(3)
                 if !keepsake.author.isEmpty {
                     Text(keepsake.author)
@@ -205,7 +210,7 @@ struct KeepsakeCard: View {
                 // Wrapping grid rather than a row: which tiles exist depends on
                 // what was actually kept, so the count is never known up front.
                 LazyVGrid(
-                    columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3),
+                    columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: columns),
                     spacing: 12
                 ) {
                     ForEach(keepsake.highlights, id: \.label) { item in

@@ -5,7 +5,7 @@
 // service-worker scope so skipWaiting/clients/event types check correctly.
 const sw = self as unknown as ServiceWorkerGlobalScope;
 
-const CACHE = "enkelas-bookshelf-v70";
+const CACHE = "enkelas-bookshelf-v71";
 const SHELL = [
   "./",
   "./index.html",
@@ -13,6 +13,7 @@ const SHELL = [
   // it the HTML fallback hands back index.html and tapping "Terms" silently
   // reopens the app.
   "./terms.html",
+  "./privacy.html",
   "./styles.css",
   "./app.js",
   "./icons.js",

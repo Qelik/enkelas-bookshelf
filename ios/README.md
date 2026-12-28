@@ -754,7 +754,22 @@ Highlight and Save quote are contributed to the **system edit menu**
 Selecting text in a web view already raises iOS's menu; a second bar would
 overlap the passage and offer a duplicate Copy.
 
-Still open: **M7** (widgets, App Intents, Spotlight, notifications, Handoff,
-iPad) and **M8** (accessibility, privacy manifest, submission).
+## Getting it onto the App Store (M8)
+
+The listing text, privacy answers, review notes and the remaining steps are in
+[`APP-STORE.md`](APP-STORE.md). Three things in the code belong to it:
+
+- **`PrivacyInfo.xcprivacy` exists once per target.** Apple wants the reason for
+  using `UserDefaults` declared in every bundle whose executable contains the call,
+  and the widget extension links `BookshelfCore` too. Collecting anything new means
+  changing the app's manifest, `privacy.html` and the App Privacy answers together.
+- **`Localizable.xcstrings` starts empty on purpose.** Xcode fills it in when you
+  build from the IDE. Strings passed around as `String` (enum labels, the messages
+  built in `BookshelfCore`) aren't picked up, and need `String(localized:)` before
+  a real translation.
+- **Anything tappable that isn't a `Button` needs an accessibility action.**
+  VoiceOver can't see a tap gesture. The reader is the extreme case: pages turn by
+  tapping the edges of the screen, so with VoiceOver or Switch Control on it keeps
+  its controls up and adds page buttons.
 
 Milestones are in [`../IOS-PLAN.md`](../IOS-PLAN.md).

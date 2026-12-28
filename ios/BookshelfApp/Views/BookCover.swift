@@ -65,6 +65,10 @@ struct BookRow: View {
     /// that should happen. Nil simply means the line isn't shown.
     var pace: ReadingPace?
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// At the accessibility sizes one line holds a word or two, so let it wrap.
+    private var wraps: Bool { typeSize.isAccessibilitySize }
+
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             BookCover(book: book)
@@ -72,20 +76,20 @@ struct BookRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(book.title)
                     .font(.headline)
-                    .lineLimit(2)
+                    .lineLimit(wraps ? nil : 2)
 
                 if !book.author.isEmpty {
                     Text(book.author)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(wraps ? nil : 1)
                 }
 
                 if let series = seriesLine {
                     Text(series)
                         .font(.caption)
                         .foregroundStyle(.tertiary)
-                        .lineLimit(1)
+                        .lineLimit(wraps ? nil : 1)
                 }
 
                 if book.status == .reading, let progress = book.progress {

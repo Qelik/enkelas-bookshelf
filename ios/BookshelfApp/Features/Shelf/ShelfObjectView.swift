@@ -114,6 +114,7 @@ struct ShelfObjectView: View {
             .animation(.snappy(duration: 0.18), value: carried)
             .accessibilityElement()
             .accessibilityLabel(object.displayName)
+            .accessibilityAddTraits(.isButton)
     }
 
     /// A photograph where one is bundled, the drawing everywhere else.

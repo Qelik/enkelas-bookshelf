@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<script>
+  /* Inherit the theme the reader already chose in the app, so following a link
+     out of a dark bookshelf doesn't flash a cream page at them. Inline and in
+     <head> on purpose — deferred, this runs after first paint and the flash is
+     exactly what it exists to prevent. Falls back to the OS setting. */
+  try {
+    var t = localStorage.getItem("enkelas-bookshelf-theme");
+    if (t === "dark" || t === "light") document.documentElement.setAttribute("data-theme", t);
+  } catch (e) { /* private mode: the media query still handles it */ }
+</script>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Privacy Policy — Enkela's Bookshelf</title>
+<meta name="description" content="What Enkela's Bookshelf stores about you, what stays on your device, who else is involved, and how to delete it.">
+<link rel="icon" href="icon-192.png">
+<style>
+  :root {
+    --paper: #f6f1e7; --paper-2: #fbf7ef; --ink: #2c2722; --ink-soft: #6b6258;
+    --accent: #9c5b3a; --accent-soft: #e7d3bd; --line: #e3d8c6;
+    --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Georgia", serif;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  /* Dark palette, applied either by the OS setting or by the app's own 🌙 toggle
+     (which stamps data-theme on <html> — see the script at the end of the body).
+     The explicit light attribute has to win over the media query, or someone who
+     chose light in the app still lands on a dark page because their phone is dark. */
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --paper: #1b1714; --paper-2: #242019; --ink: #ece3d4; --ink-soft: #a89c89;
+      --accent: #d98b5f; --accent-soft: #4a3b2c; --line: #3a3026;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --paper: #1b1714; --paper-2: #242019; --ink: #ece3d4; --ink-soft: #a89c89;
+    --accent: #d98b5f; --accent-soft: #4a3b2c; --line: #3a3026;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 32px 20px 72px;
+    font-family: var(--sans); font-size: 17px; line-height: 1.65;
+    color: var(--ink); background: var(--paper);
+  }
+  main { max-width: 680px; margin: 0 auto; }
+  h1 { font-family: var(--serif); font-size: 30px; line-height: 1.25; margin: 0 0 4px; }
+  h2 { font-family: var(--serif); font-size: 21px; margin: 34px 0 8px; }
+  .sub { color: var(--ink-soft); margin: 0 0 28px; font-size: 15px; }
+  a { color: var(--accent); }
+  ul { padding-left: 22px; }
+  li { margin: 5px 0; }
+  .card {
+    background: var(--paper-2); border: 1px solid var(--line);
+    border-radius: 14px; padding: 16px 20px; margin: 18px 0;
+  }
+  .card h2 { margin-top: 4px; }
+  .card p:last-child, .card ul:last-child { margin-bottom: 4px; }
+  .back { display: inline-block; margin-bottom: 22px; font-size: 15px; text-decoration: none; }
+  .back:hover { text-decoration: underline; }
+  footer { margin-top: 40px; padding-top: 18px; border-top: 1px solid var(--line); color: var(--ink-soft); font-size: 14.5px; }
+  code { background: var(--accent-soft); padding: 1px 6px; border-radius: 5px; font-size: 0.9em; }
+</style>
+</head>
+<body>
+<main>
+  <a class="back" href="./">← Back to the bookshelf</a>
+
+  <h1>Privacy Policy</h1>
+  <p class="sub">Last updated: 28 December 2026</p>
+
+  <p>
+    This covers Enkela's Bookshelf on the web and on iPhone and iPad. In short: we store what
+    your account needs to work and what you write in it. There are no ads, no analytics and no
+    tracking, and nothing is sold.
+  </p>
+
+  <h2>What we store on our server</h2>
+  <ul>
+    <li><strong>Your account:</strong> your email address, your full name, an account id, and a
+      salted hash of your password. We never store the password itself.</li>
+    <li><strong>Your bookshelf:</strong> your books, reading sessions, ratings, reviews, notes,
+      quotes, goals and settings, so they sync between your devices. Other readers can't see it.</li>
+    <li><strong>What you share:</strong> recommendations and votes on the Community board,
+      reading club memberships, progress, comments and reactions, and your profile (with its
+      picture) if you create one on the web. Your first name appears on the board, and other
+      club members see your name, progress and comments.</li>
+    <li><strong>Safety records:</strong> reports you send and readers you block.</li>
+    <li><strong>Your IP address, briefly:</strong> kept for between 15 minutes and 24 hours when
+      a sign-in fails, an account is created or a password reset is requested, to stop password
+      guessing and mass sign-ups.</li>
+  </ul>
+  <p>
+    We use all of this only to run the app: to sign you in, sync your books, show what you chose
+    to share, and keep the shared parts safe.
+  </p>
+
+  <h2>What stays on your device</h2>
+  <ul>
+    <li>Photos you take or choose of shelves and book spines. The iPhone and iPad app reads the
+      titles on the device itself.</li>
+    <li>ePub files you import, with your place, bookmarks and highlights in them. A quote you
+      save to a book becomes part of your bookshelf, and syncs.</li>
+    <li>Reminders, theme colours and which app icon you picked.</li>
+  </ul>
+  <p>The camera and your photos are only used when you ask the app to scan or photograph something.</p>
+
+  <h2>Who else is involved</h2>
+  <ul>
+    <li><strong>Cloudflare</strong> hosts the server and its databases.</li>
+    <li><strong>GitHub Pages</strong> hosts the website, including this page.</li>
+    <li><strong>Open Library</strong> and <strong>Google Books</strong> answer book searches and
+      supply covers. Your device asks them directly, so they receive the title, author or ISBN
+      being looked up and your IP address, but not your name, email or account.</li>
+    <li><strong>Resend</strong> delivers the email if you ask to reset your password, so it
+      receives your email address and first name.</li>
+  </ul>
+  <p>These services handle data under their own privacy terms. We share nothing with advertisers or data brokers.</p>
+
+  <h2>How long we keep it, and deleting it</h2>
+  <ul>
+    <li>We keep your account and bookshelf for as long as you have the account.</li>
+    <li>You can delete your account in the iPhone and iPad app, under <strong>Settings → Delete
+      account</strong>. It happens immediately and can't be undone. If you only use the web
+      version, write to us and we'll delete it for you.</li>
+    <li>Deleting removes your account, bookshelf, profile, club memberships, votes, reactions,
+      blocks and the reports you sent. Your recommendations and club comments are taken down so
+      nobody can see them.</li>
+    <li>A record that your old sign-ins are no longer valid, which holds only your account id,
+      expires on its own after about a year.</li>
+    <li>You can export your whole bookshelf at any time from the app's backup section.</li>
+  </ul>
+
+  <h2>Your choices</h2>
+  <p>
+    You can ask for a copy of your data, a correction, or deletion, and you can turn off camera,
+    photo and notification access in your device's settings whenever you like.
+  </p>
+
+  <div class="card">
+    <h2>Contact</h2>
+    <p>For anything about your data, use the contact address in our
+      <a href="terms.html#contact">Terms &amp; Community Rules</a>.</p>
+  </div>
+
+  <p>If this policy changes, the date at the top changes with it.</p>
+
+  <footer>
+    Enkela's Bookshelf · <a href="terms.html">Terms &amp; Community Rules</a> · <a href="./">Open the app</a>
+  </footer>
+</main>
+</body>
+</html>

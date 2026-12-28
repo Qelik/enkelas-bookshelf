@@ -10,6 +10,8 @@ struct ReaderView: View {
     @Environment(BookshelfStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
 
     let recordID: String
 
@@ -101,9 +103,9 @@ struct ReaderView: View {
                 ProgressView()
             }
 
-            if chrome { chromeOverlay }
+            if chrome || needsButtons { chromeOverlay }
         }
-        .statusBarHidden(!chrome)
+        .statusBarHidden(!chrome && !needsButtons)
         .navigationBarBackButtonHidden()
         .toolbar(.hidden, for: .navigationBar)
         // The tab bar too: a reading screen is the page and nothing else, and
@@ -170,6 +172,11 @@ struct ReaderView: View {
 
     // MARK: - Chrome
 
+    /// Turning a page is a tap on the outer third of the screen, which VoiceOver
+    /// and Switch Control have no way to aim. With either on, the controls stay up
+    /// and gain page buttons.
+    private var needsButtons: Bool { voiceOver || switchControl }
+
     private var chromeOverlay: some View {
         VStack {
             HStack(spacing: 18) {
@@ -203,6 +210,7 @@ struct ReaderView: View {
                 } label: {
                     Image(systemName: "textformat.size")
                 }
+                .accessibilityLabel("Text size and theme")
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 10)
@@ -211,14 +219,26 @@ struct ReaderView: View {
             Spacer()
 
             VStack(spacing: 4) {
+                if needsButtons {
+                    HStack {
+                        Button("Previous page", systemImage: "chevron.left") { turn(-1) }
+                        Spacer()
+                        Button("Next page", systemImage: "chevron.right") { turn(1) }
+                    }
+                    .labelStyle(.iconOnly)
+                    .font(.title3)
+                    .frame(minHeight: 44)
+                }
                 ProgressView(value: bookProgress)
                     .tint(settings.ink.opacity(0.6))
+                    .accessibilityLabel("Progress through the book")
                 HStack {
                     // Clamped, not trusted. `page` is a number the paginator and
                     // three navigation paths all write to, and the cost of it being
                     // out of range here is an arithmetic trap that kills the app
                     // mid-read.
                     Text("\(min(max(0, page), max(0, pageCount - 1)) + 1) / \(pageCount)")
+                        .accessibilityLabel("Page \(min(max(0, page), max(0, pageCount - 1)) + 1) of \(pageCount) in this chapter")
                     Spacer()
                     if let left = timeLeft { Text(left) }
                     Spacer()

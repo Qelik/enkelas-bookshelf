@@ -332,12 +332,14 @@ private struct ShelfieRow: View {
                 Spacer(minLength: 0)
 
                 Image(systemName: candidate.decision == .keep ? "checkmark.circle.fill" : "circle")
+                    .accessibilityHidden(true)
                     .font(.title3)
                     .foregroundStyle(candidate.decision == .keep ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
             }
             .padding(.vertical, 2)
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(candidate.decision == .keep ? .isSelected : [])
     }
 }
 
