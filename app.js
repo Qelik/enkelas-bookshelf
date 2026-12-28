@@ -69,7 +69,7 @@ const REPLACED_KEY = "enkelas-bookshelf-replaced";
 // this device. Offered back only to that account; never mixed into another.
 const ASIDE_KEY = "enkelas-bookshelf-aside";
 const SCHEMA_VERSION = 1;
-const APP_VERSION = "2026.12.28.1"; // bump alongside the sw.js CACHE version on each release
+const APP_VERSION = "2026.12.28.2"; // bump alongside the sw.js CACHE version on each release
 const DAY = 86400000;
 // URL of the Cloudflare sync worker. Empty = no accounts/sync (app stays fully local).
 // Set after deploy; a per-device override can be set via localStorage "enkelas-sync-api".

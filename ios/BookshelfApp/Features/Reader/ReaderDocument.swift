@@ -99,6 +99,7 @@ enum ReaderDocument {
             transition: transform .18s ease-out;
             will-change: transform;
           }
+          @media (prefers-reduced-motion: reduce) { #content { transition: none; } }
           /* The book's own colours are usually written for a white page, so a
              night theme has to override them or half the text disappears. */
           #content, #content * { color: \(ink) !important; background: transparent !important; }

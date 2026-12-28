@@ -188,6 +188,7 @@ struct ExploreView: View {
                     .font(.title3)
                     .foregroundStyle(.tint)
             }
+            .accessibilityLabel("Add \(book.title)")
             // Stops the menu tap from also opening the detail sheet behind it.
             .buttonStyle(.plain)
         }

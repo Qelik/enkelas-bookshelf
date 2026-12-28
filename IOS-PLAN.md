@@ -655,7 +655,7 @@ gates, and the existing PWA benefits from it immediately.
 | **M5** ✅ | ePub reader — **own engine, not Readium** (see ios/README). Import, ZIP + OPF/nav/NCX parsing, paginated reader, contents/bookmarks/highlights drawer, full-book search, offset-based highlights, save-a-quote, weighted progress, session clock + summary | `ios/` | done |
 | ~~**M6**~~ ✅ | Clubs with the server-side spoiler gate, live updates over a scoped WebSocket ticket, community board with voting, and report/block UI on MW's endpoints | `ios/` | done |
 | **M7** ✅ | Widget extension target (App Group + snapshot), three widgets, reading-session Live Activity, four App Intents + Siri phrases, Spotlight indexing with deep links, daily/loan reminders, Handoff, haptics, iPad split view | `ios/` | done |
-| **M8** | Accessibility pass, Dynamic Type, localization scaffolding, privacy manifest, App Store assets, submission | `ios/` | medium |
+| **M8** | Accessibility pass, Dynamic Type, localization scaffolding, privacy manifest, privacy policy, listing text: **in the repo**. Still open: the contact address in `terms.html`, screenshots, the real-device pass and the submission itself. Checklist in [`ios/APP-STORE.md`](ios/APP-STORE.md) | `ios/`, `privacy.html`, `terms.html` | in progress |
 
 Optional follow-up, not on the critical path: surface MW's new endpoints in the PWA
 too (a Settings → Delete account row, a report button on community cards). The web

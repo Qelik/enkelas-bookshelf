@@ -208,12 +208,17 @@ struct RecommendationRow: View {
                     }
                 }
             }
+            // The row opens on a tap gesture, which VoiceOver can't see. Read the
+            // book as one button and leave the vote buttons beside it.
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { onOpen() }
 
             Spacer(minLength: 0)
 
             VStack(spacing: 2) {
-                voteButton(1, "hand.thumbsup", count: rec.up ?? 0)
-                voteButton(-1, "hand.thumbsdown", count: rec.down ?? 0)
+                voteButton(1, "hand.thumbsup", "Worth reading", count: rec.up ?? 0)
+                voteButton(-1, "hand.thumbsdown", "Not worth reading", count: rec.down ?? 0)
             }
         }
         .padding(.vertical, 4)
@@ -261,7 +266,7 @@ struct RecommendationRow: View {
         }
     }
 
-    private func voteButton(_ value: Int, _ symbol: String, count: Int) -> some View {
+    private func voteButton(_ value: Int, _ symbol: String, _ label: LocalizedStringKey, count: Int) -> some View {
         Button {
             guard community.isSignedIn else { onSignIn(); return }
             Task {
@@ -279,10 +284,14 @@ struct RecommendationRow: View {
             // as the drawn shapes themselves, with dead space between them — two of
             // these stacked came to a pair of ~16pt targets separated by a gap,
             // which is why voting felt broken rather than merely fiddly.
-            .frame(width: 46, height: 32)
+            // Minimums, so the count can grow with the text size.
+            .frame(minWidth: 46, minHeight: 32)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityValue("\(count) votes")
+        .accessibilityAddTraits(rec.myVote == value ? .isSelected : [])
     }
 }
 

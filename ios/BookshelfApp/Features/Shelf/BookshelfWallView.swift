@@ -11,6 +11,7 @@ struct BookshelfWallView: View {
     @Environment(\.themeAccent) private var accent
     @Environment(SpinePhotos.self) private var photos
     @Environment(ThemeStore.self) private var themes
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let books: [WireBook]
     /// The plant, the cat, the bust. They stand in `shelfOrder` alongside the
@@ -192,13 +193,8 @@ struct BookshelfWallView: View {
                                 )
                             }
                         )
-                        .onTapGesture {
-                            Haptics.pageTurn()
-                            switch item {
-                            case .book: onSelect(item.id)
-                            case .object: onSelectObject?(item.id)
-                            }
-                        }
+                        .onTapGesture { open(item) }
+                        .accessibilityAction { open(item) }
                         // Only the *hold* belongs to the item — see `carryGesture`
                         // for why the sliding half can't live here.
                         .gesture(
@@ -251,6 +247,14 @@ struct BookshelfWallView: View {
                 // the plant stays bright while every book behind it recedes.
                 .saturation(highlight != nil ? 0.15 : 1)
                 .opacity(highlight != nil ? 0.4 : 1)
+        }
+    }
+
+    private func open(_ item: ShelfItem) {
+        Haptics.pageTurn()
+        switch item {
+        case .book: onSelect(item.id)
+        case .object: onSelectObject?(item.id)
         }
     }
 
@@ -322,7 +326,7 @@ struct BookshelfWallView: View {
         // Nothing actually moved. Animating anyway fires a haptic for nothing,
         // which reads as the shelf twitching under a still finger.
         guard rows != liveRows else { return }
-        withAnimation(.snappy(duration: 0.18)) { liveRows = rows }
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) { liveRows = rows }
         Haptics.pageTurn()
     }
 
