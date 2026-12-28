@@ -115,15 +115,20 @@ struct ReviewCard: View {
     let review: YearReview
     var forExport = false
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .largeTitle) private var yearSize = 44.0
+    /// The exported card is a fixed-width picture, so it never follows the text size.
+    private var columns: Int { !forExport && typeSize.isAccessibilitySize ? 1 : 2 }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: String(review.year))
-                    .font(.system(size: 44, weight: .bold, design: .serif))
+                    .font(.system(size: forExport ? 44 : yearSize, weight: .bold, design: .serif))
                 Text("in books").font(.title3).foregroundStyle(.secondary)
             }
 
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 2), spacing: 14) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: columns), spacing: 14) {
                 tile(review.booksFinished.formatted(), "books finished")
                 tile(review.pagesRead.formatted(), "pages read")
                 tile(review.daysReading.formatted(), "days reading")
@@ -175,6 +180,7 @@ struct ReviewCard: View {
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
         .padding(12)
         .background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 12))
     }

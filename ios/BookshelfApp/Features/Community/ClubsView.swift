@@ -85,7 +85,9 @@ struct ClubsListView: View {
             }
             HStack(spacing: 10) {
                 Label("\(club.memberCount)", systemImage: "person.2")
+                    .accessibilityLabel("\(club.memberCount) members")
                 Label("\(club.myProgress)%", systemImage: "book")
+                    .accessibilityLabel("You're \(club.myProgress)% through")
             }
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -97,6 +99,8 @@ struct ClubsListView: View {
                         ProgressView(value: Double(member.progress_pct) / 100)
                             .frame(maxWidth: 40)
                             .tint(member.uid == community.myUID ? AnyShapeStyle(accent) : AnyShapeStyle(.secondary))
+                            // Unlabelled bars: the figures are in the club itself.
+                            .accessibilityHidden(true)
                     }
                 }
             }
@@ -118,6 +122,8 @@ struct ClubDetailView: View {
     @State private var progress: Double = 0
     @State private var socket: ClubSocket?
     @State private var reporting: ClubComment?
+    /// The comment whose author is about to be blocked.
+    @State private var blocking: ClubComment?
     @State private var showingMembers = false
     @State private var confirmingLeave = false
     @State private var notice: String?
@@ -168,6 +174,22 @@ struct ClubDetailView: View {
                     ? "Thanks — that comment has been hidden while we review it."
                     : "Thanks. We review reports within 24 hours."
             }
+        }
+        .confirmationDialog(
+            "Block \(blocking?.name ?? "this reader")?",
+            isPresented: Binding(get: { blocking != nil }, set: { if !$0 { blocking = nil } }),
+            titleVisibility: .visible, presenting: blocking
+        ) { comment in
+            Button("Block", role: .destructive) {
+                guard let uid = comment.uid else { return }
+                Task {
+                    await community.block(uid: uid)
+                    // The server leaves out comments from blocked readers.
+                    await load(quiet: true)
+                }
+            }
+        } message: { _ in
+            Text("You won't see anything they post. They aren't told, and nothing they've written is deleted.")
         }
         .confirmationDialog("Leave this club?", isPresented: $confirmingLeave, titleVisibility: .visible) {
             Button("Leave", role: .destructive) {
@@ -222,6 +244,8 @@ struct ClubDetailView: View {
             Slider(value: $progress, in: 0...100, step: 1) { editing in
                 if !editing { Task { await saveProgress() } }
             }
+            .accessibilityLabel("How far you've read")
+            .accessibilityValue("\(Int(progress))%")
             Text("Comments unlock as you move this forward. It only ever goes up.")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
@@ -288,6 +312,9 @@ struct ClubDetailView: View {
                                     in: .capsule)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("React with \(emoji)")
+                    .accessibilityValue("\(count)")
+                    .accessibilityAddTraits(mine ? .isSelected : [])
                 }
             }
         }
@@ -295,6 +322,13 @@ struct ClubDetailView: View {
         .swipeActions(edge: .trailing) {
             if comment.uid != community.myUID {
                 Button("Report", systemImage: "flag") { reporting = comment }.tint(.orange)
+                Button("Block", systemImage: "hand.raised") { blocking = comment }.tint(.red)
+            }
+        }
+        .contextMenu {
+            if comment.uid != community.myUID {
+                Button("Report…", systemImage: "flag") { reporting = comment }
+                Button("Block this reader", systemImage: "hand.raised", role: .destructive) { blocking = comment }
             }
         }
     }

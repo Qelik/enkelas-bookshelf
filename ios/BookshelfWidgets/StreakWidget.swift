@@ -39,6 +39,7 @@ struct StreakView: View {
             Image(systemName: readToday ? "flame.fill" : "flame")
                 .font(.title2)
                 .foregroundStyle(readToday ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                .accessibilityHidden(true)      // the caption says it in words
             Spacer(minLength: 0)
             Text(streak == 1 ? "1 day" : "\(streak) days")
                 .font(.title2.weight(.semibold))
@@ -62,6 +63,8 @@ struct StreakView: View {
             Text("\(streak)")
         }
         .gaugeStyle(.accessoryCircular)
+        .accessibilityLabel("Reading streak")
+        .accessibilityValue(readToday ? "\(streak) days, read today" : "\(streak) days, not read yet today")
         .widgetURL(WidgetLink.progress)
     }
 

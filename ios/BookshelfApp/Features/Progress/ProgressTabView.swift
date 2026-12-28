@@ -30,6 +30,9 @@ struct ProgressTabView: View {
     /// of zeros that corrects itself a moment later.
     @State private var digest: ProgressDigest
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .caption2) private var genreRow = 26.0
+
     init() {
         _digest = State(initialValue: DigestCache.shared.latest ?? .placeholder)
     }
@@ -117,6 +120,8 @@ struct ProgressTabView: View {
 
                 .scaleEffect(1.15)
                 .frame(width: 90, height: 90)
+                .accessibilityLabel("Books finished")
+                .accessibilityValue(pacing.target > 0 ? "\(pacing.done) of \(pacing.target)" : "\(pacing.done)")
 
                 VStack(alignment: .leading, spacing: 6) {
                     // String(_:), not interpolation: Text localizes an interpolated Int
@@ -151,7 +156,9 @@ struct ProgressTabView: View {
                     .foregroundStyle(.secondary)
             }
             ProgressView(value: min(1, Double(done) / Double(max(1, target))))
+                .accessibilityHidden(true)      // the figures are in the line above
         }
+        .accessibilityElement(children: .combine)
         .padding(.top, 4)
     }
 
@@ -160,11 +167,11 @@ struct ProgressTabView: View {
     private var streakCard: some View {
         let streak = digest.streak
         return Card {
-            HStack(spacing: 24) {
+            statRow {
                 stat("🔥", "\(streak.current)", "day streak")
-                Divider().frame(height: 34)
+                statDivider
                 stat("🏔", "\(streak.longest)", "longest")
-                Divider().frame(height: 34)
+                statDivider
                 stat("📄", Int(digest.totalPagesRead).formatted(), "pages read")
             }
             .frame(maxWidth: .infinity)
@@ -173,11 +180,25 @@ struct ProgressTabView: View {
 
     private func stat(_ emoji: String, _ value: String, _ label: String) -> some View {
         VStack(spacing: 2) {
-            Text(emoji).font(.title3)
+            Text(emoji).font(.title3).accessibilityHidden(true)
             Text(value).font(.headline.monospacedDigit())
             Text(label).font(.caption2).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Side by side, or stacked once the text is too big for three across.
+    private func statRow<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 16))
+            : AnyLayout(HStackLayout(spacing: 24))
+        return layout { content() }
+    }
+
+    @ViewBuilder
+    private var statDivider: some View {
+        if !typeSize.isAccessibilitySize { Divider().frame(height: 34) }
     }
 
     // MARK: - Pace
@@ -193,12 +214,12 @@ struct ProgressTabView: View {
         if let pace = digest.pace {
             Card(title: "Your pace", subtitle: pace.sittingDescription.map { "\($0) a sitting" }) {
                 VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 24) {
+                    statRow {
                         stat("⏱", "\(pace.pagesPerHour)", "pages an hour")
-                        Divider().frame(height: 34)
+                        statDivider
                         if let perDay = pace.pagesPerDay {
                             stat("📅", "\(Int(perDay.rounded()))", "pages a day")
-                            Divider().frame(height: 34)
+                            statDivider
                         }
                         stat("📚", "\(pace.timedSessions)", "timed sittings")
                     }
@@ -280,6 +301,9 @@ struct ProgressTabView: View {
                                     RoundedRectangle(cornerRadius: 2.5)
                                         .fill(shade(day.level))
                                         .frame(width: 12, height: 12)
+                                        // Only the days with reading in them: half
+                                        // a year of empty squares is a lot of swipes.
+                                        .accessibilityHidden(day.pages == 0)
                                         .accessibilityLabel("\(day.date.formatted(date: .abbreviated, time: .omitted)): \(Int(day.pages)) pages")
                                 } else {
                                     // A day in the future — kept as a spacer so
@@ -387,7 +411,7 @@ struct ProgressTabView: View {
                 }
             }
             .chartXAxis(.hidden)
-            .frame(height: CGFloat(genres.count) * 26 + 10)
+            .frame(height: CGFloat(genres.count) * genreRow + 10)
         }
     }
 
@@ -429,6 +453,7 @@ struct ProgressTabView: View {
                         Spacer(minLength: 0)
                         if challenge.unlocked {
                             Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                                .accessibilityLabel("Earned")
                         } else if challenge.target > 1 {
                             Text("\(challenge.value)/\(challenge.target)")
                                 .font(.caption.monospacedDigit())
@@ -511,6 +536,7 @@ struct BadgeRow: View {
             Spacer(minLength: 0)
             if badge.unlocked {
                 Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
+                    .accessibilityLabel("Earned")
             } else if badge.target != .max, badge.target > 1 {
                 Text("\(badge.value)/\(badge.target)")
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)

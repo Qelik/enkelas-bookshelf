@@ -37,6 +37,7 @@ struct AuthView: View {
     @State private var fullName = ""
     @State private var password = ""
     @State private var confirmPassword = ""
+    @State private var acceptedTerms = false
     @State private var busy = false
     @State private var errorMessage: String?
     @State private var resetSent = false
@@ -44,7 +45,9 @@ struct AuthView: View {
     private var canSubmit: Bool {
         guard !busy, email.contains("@"), password.count >= 10 else { return false }
         if mode == .register {
-            return !fullName.trimmingCharacters(in: .whitespaces).isEmpty && password == confirmPassword
+            return acceptedTerms
+                && !fullName.trimmingCharacters(in: .whitespaces).isEmpty
+                && password == confirmPassword
         }
         return true
     }
@@ -55,7 +58,7 @@ struct AuthView: View {
                 if gated {
                     Section {
                         VStack(spacing: 6) {
-                            Text("📚").font(.system(size: 52))
+                            Text("📚").font(.system(size: 52)).accessibilityHidden(true)
                             Text("Enkela's Bookshelf").font(.title2.weight(.semibold))
                             Text("Track every page, celebrate every milestone.")
                                 .font(.subheadline)
@@ -115,6 +118,16 @@ struct AuthView: View {
                     }
                 }
 
+                // A switch rather than a line of small print: anyone who can post to
+                // the board has to have agreed to its rules (guideline 1.2).
+                if mode == .register {
+                    Section {
+                        Toggle("I agree to the Terms & Community Rules", isOn: $acceptedTerms)
+                        Link("Read the Terms & Community Rules", destination: LegalLinks.terms)
+                        Link("Read the Privacy Policy", destination: LegalLinks.privacy)
+                    }
+                }
+
                 if let errorMessage {
                     Section {
                         Label(errorMessage, systemImage: "exclamationmark.triangle")
@@ -158,7 +171,7 @@ struct AuthView: View {
                 Section {
                     EmptyView()
                 } footer: {
-                    Text("Your bookshelf syncs privately to your account — nobody else can see it.\n\nBy creating an account you agree to the [Terms & Community Rules](https://qelik.github.io/enkelas-bookshelf/terms.html).")
+                    Text("Your bookshelf syncs privately to your account — nobody else can see it.\n\n[Terms & Community Rules](https://qelik.github.io/enkelas-bookshelf/terms.html) · [Privacy Policy](https://qelik.github.io/enkelas-bookshelf/privacy.html)")
                         .font(.footnote)
                 }
             }

@@ -70,3 +70,29 @@ jobs:
       - name: Run BookshelfCore tests
         working-directory: ios/BookshelfCore
         run: swift test
+
+  ios-app:
+    name: iOS app (build, privacy manifests)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # `swift test` never compiles the SwiftUI targets, so without this a broken
+      # screen or a bad project file is only found on somebody's Mac. Release,
+      # because that is the configuration that gets archived.
+      - name: Build the app and the widgets
+        run: |
+          xcodebuild -version
+          xcodebuild build \
+            -project ios/BookshelfApp.xcodeproj -scheme BookshelfApp \
+            -configuration Release -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build ARCHS=arm64 CODE_SIGNING_ALLOWED=NO -quiet
+
+      # App Store Connect refuses an upload that uses UserDefaults without saying
+      # why, and looks in each bundle separately.
+      - name: Both bundles carry a valid privacy manifest
+        run: |
+          app=build/Build/Products/Release-iphonesimulator/BookshelfApp.app
+          plutil -lint "$app/PrivacyInfo.xcprivacy" \
+            "$app/PlugIns/BookshelfWidgets.appex/PrivacyInfo.xcprivacy"

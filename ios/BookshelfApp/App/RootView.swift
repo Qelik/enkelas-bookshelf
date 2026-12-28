@@ -20,6 +20,7 @@ struct RootView: View {
     @State private var editing: BookEditorTarget?
     @State private var signedOutBanner = SignedOutBannerModel()
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         @Bindable var router = router
@@ -86,7 +87,7 @@ struct RootView: View {
             if let offer = sync.undoOffer {
                 UndoReplaceBanner(offer: offer)
                     .padding(.bottom, 64) // clear of the tab bar
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(reduceMotion ? AnyTransition.opacity : AnyTransition.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .animation(.snappy, value: sync.undoOffer)

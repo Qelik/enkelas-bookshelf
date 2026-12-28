@@ -74,6 +74,8 @@ struct GoalView: View {
             Text("\(snapshot.goalDone)")
         }
         .gaugeStyle(.accessoryCircular)
+        .accessibilityLabel("Reading goal")
+        .accessibilityValue(hasGoal ? "\(snapshot.goalDone) of \(snapshot.goalTarget) books" : "No goal set")
         .widgetURL(WidgetLink.progress)
     }
 
