@@ -552,6 +552,30 @@ if [ "$CLUBS_ON" = "True" ]; then
   R=$(prof "$PT" "{\"basePrefs\":{},\"prefs\":{},\"card\":$CARD}"); check "…and so are the older choices themselves, with the current ones sent back" "b1" "$(printf '%s' "$R" | json "['profile']['prefs']['hidden'][0]")"
   P=$(curl -s "$BASE/api/profiles/$PU" -H "authorization: Bearer $VT"); check "…so the book stays hidden" "0" "$(printf '%s' "$P" | json "['profile']['card']['reading'].__len__()")"
   R=$(prof "$PT" "{\"basePrefs\":{\"hidden\":[\"b1\"]},\"prefs\":{},\"card\":$CARD}"); check "the latest choices can be changed" "True" "$(printf '%s' "$R" | json "['ok']")"
+  # The link carries the name on the profile; the uid keeps working.
+  local_sql "DELETE FROM profile_handles" # names an earlier run left taken
+  named_link() { printf '%s' "$1" | json "['profile']['handle']"; }
+  opens() { curl -s "$BASE/api/profiles/$1" -H "authorization: Bearer $VT" | json "['profile']['name']"; }
+  R=$(prof "$PT" '{"name":"Pía Lark"}'); check "a profile's link is made from its name" "pia-lark" "$(named_link "$R")"
+  check "…and is the same next time" "pia-lark" "$(named_link "$(curl -s "$BASE/api/profile" -H "authorization: Bearer $PT")")"
+  check "another reader can open it by that name" "Pía Lark" "$(opens pia-lark)"
+  check "…however it's typed" "Pía Lark" "$(opens Pia-Lark)"
+  check "…and by the older link" "Pía Lark" "$(opens "$PU")"
+  R=$(code "$BASE/api/profiles/pia-lark"); check "…but not without signing in" "401" "$R"
+  R=$(curl -s "$BASE/api/profiles/pia-lark" -H "authorization: Bearer $PT"); check "your own link is known to be yours" "True" "$(printf '%s' "$R" | json "['mine']")"
+  R=$(prof "$VT" '{"name":"Pia Lark"}'); check "a private profile takes no name" "" "$(named_link "$R")"
+  R=$(prof "$VT" '{"isPublic":true}'); check "a second reader of that name gets a number" "pia-lark-2" "$(named_link "$R")"
+  R=$(prof "$PT" '{"name":"Pia Wren"}'); check "a new name gives a new link" "pia-wren" "$(named_link "$R")"
+  check "…and the one already sent still opens it" "Pia Wren" "$(opens pia-lark)"
+  R=$(prof "$PT" '{"name":"Pia Lark"}'); check "going back to the old name gives the old link" "pia-lark" "$(named_link "$R")"
+  R=$(prof "$PT" '{"name":"Иван"}'); check "a name with no such letters keeps the uid link" "" "$(named_link "$R")"
+  R=$(prof "$PT" "{\"name\":\"$VU\"}"); check "a name can't pass for someone's uid" "" "$(named_link "$R")"
+  for n in One Two Three Four Five Six; do R=$(prof "$PT" "{\"name\":\"Pia $n\"}"); done
+  R=$(code "$BASE/api/profiles/pia-one" -H "authorization: Bearer $VT"); check "only the last five are kept" "404" "$R"
+  check "…the fifth one included" "Pia Six" "$(opens pia-two)"
+  R=$(prof "$PT" '{"name":"Pia","isPublic":false}'); R=$(code "$BASE/api/profiles/pia-six" -H "authorization: Bearer $VT"); check "a private profile can't be opened by name → 404" "404" "$R"
+  R=$(code "$BASE/api/profiles/nobody-here" -H "authorization: Bearer $VT"); check "…the same as a name nobody has" "404" "$R"
+  R=$(prof "$VT" '{"isPublic":false}'); R=$(prof "$PT" "{\"isPublic\":true,\"card\":$CARD}")
   # Going private erases the card, and a late background refresh can't bring it back.
   R=$(prof "$PT" '{"isPublic":false}'); check "going private erases the card" "None" "$(printf '%s' "$R" | json "['profile']['card']")"
   R=$(prof "$PT" "{\"card\":$CARD}"); check "a late refresh can't bring it back" "None" "$(printf '%s' "$R" | json "['profile']['card']")"
@@ -570,6 +594,7 @@ if [ "$CLUBS_ON" = "True" ]; then
   R=$(prof "$PT" '{"isPublic":true}'); check "…and switching it on again doesn't lift that" "True" "$(printf '%s' "$R" | json "['profile']['hidden']")"
   R=$(curl -s -X DELETE "$BASE/api/account" -H "authorization: Bearer $PT" -H 'content-type: application/json' -d '{"password":"orchid-kettle-41"}'); check "deleting the account works with a profile" "True" "$(printf '%s' "$R" | json "['ok']")"
   R=$(cd "$DIR" && npx wrangler d1 execute enkelas-clubs --local --config wrangler.toml --json --command "SELECT COUNT(*) AS n FROM profiles WHERE uid='$PU'" 2>/dev/null | json "[0]['results'][0]['n']"); check "…and takes the profile with it" "0" "$R"
+  R=$(cd "$DIR" && npx wrangler d1 execute enkelas-clubs --local --config wrangler.toml --json --command "SELECT COUNT(*) AS n FROM profile_handles WHERE uid='$PU'" 2>/dev/null | json "[0]['results'][0]['n']"); check "…and its link names" "0" "$R"
 
   # Hosting is not ownership of the conversation. A host who deletes their account
   # must hand the club to the earliest-joined member, not take five other people's
