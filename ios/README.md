@@ -304,7 +304,7 @@ two overwrote each other's routes. Both are now nested under one serialized pare
   top-up), re-read, DNF, bookmark, lending, and all four note kinds.
 - **M4** — goals with pacing, streaks, badges, challenges, Swift Charts for
   pages-per-day/month, genres and ratings, plain-language insights, the calendar
-  heatmap, and Year in Review with a shareable card.
+  heatmap, and Bookshelf Wrapped (it replaced Year in Review).
 - **M5** — ePub import and library, ZIP + OPF/nav/NCX parsing, paginated reader
   with themes and font size, contents/bookmarks/highlights drawer, full-book
   search, highlight and save-a-quote from the selection menu,
@@ -315,6 +315,20 @@ two overwrote each other's routes. Both are now nested under one serialized pare
 - **M7** — three widgets and a Live Activity, four App Intents with Siri
   phrases, Spotlight indexing, reminders, Handoff, haptics, and an iPad split
   view. See below.
+
+### Bookshelf Wrapped
+
+The year as a tap-through story, a port of `src/wrapped.ts`. The facts
+(`Wrapped.swift`) and the slides' words, colours and seeds (`WrappedStory.swift`)
+are in Core; the app only draws them.
+
+`WrappedTests` reads `fixtures/wrapped-2026.json` and its hand-worked answers from
+the repo root, the same files `tests.html` uses. Change a rule in one client and
+the other's tests should fail until it follows.
+
+It opens from a banner on the Reading tab all December, and from Progress the rest
+of the year. The slides and the shared 1080×1920 images are drawn by the same
+views, so a picture can't claim something the screen didn't.
 
 ### The share card
 

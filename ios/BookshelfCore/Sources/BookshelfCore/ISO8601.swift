@@ -34,6 +34,21 @@ public enum ISO8601 {
         return parserWithoutFraction.date(from: string)
     }
 
+    /// `new Date(string)`: like `date(from:)`, plus the two shapes JavaScript
+    /// reads that carry no time zone. A date with a time is local; a bare
+    /// `YYYY-MM-DD` is midnight UTC.
+    static func date(from string: String, localTo calendar: Calendar) -> Date? {
+        if let date = date(from: string) { return date }
+        if string.utf8.count == 10 { return fastParse(string + "T00:00:00Z") }
+        guard let asUTC = fastParse(string + (string.utf8.count == 16 ? ":00Z" : "Z")) else { return nil }
+        // The digits were read as UTC; take them off that clock and put them on
+        // the local one.
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let digits = utc.dateComponents([.year, .month, .day, .hour, .minute, .second, .nanosecond], from: asUTC)
+        return calendar.date(from: digits)
+    }
+
     /// The formatter chain, exposed so a test can prove the fast path agrees
     /// with it rather than merely being self-consistent.
     static func slowParseForTesting(_ string: String) -> Date? {

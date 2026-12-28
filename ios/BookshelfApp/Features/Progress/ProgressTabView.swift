@@ -14,7 +14,8 @@ struct ProgressTabView: View {
     /// than the shelf's pages-per-minute and worth showing alongside it.
     @Environment(EPUBLibrary.self) private var epubs
     @State private var editingGoal = false
-    @State private var showingYearReview = false
+    @State private var wrapped: WrappedFacts?
+    @State private var nothingToWrap = false
 
     private var state: WireState { store.state }
 
@@ -52,7 +53,7 @@ struct ProgressTabView: View {
                     if digest.ratings.contains(where: { $0.value > 0 }) { ratingChart }
                     challengesCard
                     badgesCard
-                    yearReviewCard
+                    wrappedCard
                 }
                 .padding(.horizontal)
                 .padding(.bottom, 32)
@@ -76,8 +77,11 @@ struct ProgressTabView: View {
                 }
             }
             .sheet(isPresented: $editingGoal) { GoalEditorView() }
-            .sheet(isPresented: $showingYearReview) {
-                YearReviewView(year: Calendar.current.component(.year, from: Date()))
+            .fullScreenCover(item: $wrapped) { WrappedView(facts: $0) }
+            .alert("Nothing to wrap yet", isPresented: $nothingToWrap) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Finish a book or log some pages and your Wrapped will be waiting.")
             }
         }
     }
@@ -330,18 +334,23 @@ struct ProgressTabView: View {
         }
     }
 
-    private var yearReviewCard: some View {
-        Card {
+    /// This year's Wrapped in December, last year's until the next one.
+    private var wrappedCard: some View {
+        let year = WireState.wrappedDefaultYear()
+        return Card {
             Button {
-                showingYearReview = true
+                wrapped = store.state.wrappedToOpen()
+                nothingToWrap = wrapped == nil
             } label: {
                 HStack(spacing: 14) {
                     Image(systemName: "sparkles")
                         .font(.title2)
                         .foregroundStyle(.tint)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Your year in books").font(.headline).foregroundStyle(.primary)
-                        Text("A card worth sharing").font(.caption).foregroundStyle(.secondary)
+                        // verbatim: Text would localize the year into "2 026".
+                        Text(verbatim: digest.wrappedYears.contains(year) ? "\(year) Wrapped" : "Wrapped")
+                            .font(.headline).foregroundStyle(.primary)
+                        Text("Your year in books, as a story worth sharing").font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
@@ -592,21 +601,27 @@ struct BadgesView: View {
 
 /// Set the yearly, pages and daily goals.
 struct GoalEditorView: View {
+    /// A year to start from instead of the current goal's, for setting up the
+    /// next one.
+    private let year: Int?
+
     @Environment(\.themeBackground) private var background
     @Environment(BookshelfStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
-    @State private var year = ""
+    @State private var yearText = ""
     @State private var target = ""
     @State private var pages = ""
     @State private var daily = ""
+
+    init(year: Int? = nil) { self.year = year }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
                     LabeledContent("Year") {
-                        TextField("2026", text: $year)
+                        TextField("2026", text: $yearText)
                             .keyboardType(.numberPad).multilineTextAlignment(.trailing)
                     }
                     LabeledContent("Books") {
@@ -646,7 +661,7 @@ struct GoalEditorView: View {
 
     private func load() {
         let goal = store.state.settings
-        year = goal.goalYear.map(String.init) ?? String(Calendar.current.component(.year, from: Date()))
+        yearText = (year ?? goal.goalYear).map(String.init) ?? String(Calendar.current.component(.year, from: Date()))
         target = goal.goalTarget.map(String.init) ?? ""
         pages = (goal.goalPagesTarget ?? 0) > 0 ? String(goal.goalPagesTarget!) : ""
         daily = (goal.goalDailyPages ?? 0) > 0 ? String(goal.goalDailyPages!) : ""
@@ -657,7 +672,7 @@ struct GoalEditorView: View {
             // Written back as plain numbers into the same `settings.goal`
             // dictionary the web app merges — anything unknown in there is left
             // untouched.
-            state.settings.goal["year"] = .number(Double(year) ?? Double(Calendar.current.component(.year, from: Date())))
+            state.settings.goal["year"] = .number(Double(yearText) ?? Double(Calendar.current.component(.year, from: Date())))
             state.settings.goal["target"] = .number(Double(target) ?? 0)
             state.settings.goal["pagesTarget"] = .number(Double(pages) ?? 0)
             state.settings.goal["dailyPages"] = .number(Double(daily) ?? 0)

@@ -94,16 +94,12 @@ public extension String {
     /// different placeholder colour on every launch — which looks like the app
     /// forgetting something. This is deterministic, and being the same function
     /// the web app uses means a coverless book is the same colour in both.
-    var stableHue: Int {
-        var h: UInt32 = 0
-        for scalar in unicodeScalars {
-            // JavaScript iterates UTF-16 code units, so anything outside the BMP
-            // has to be split the same way or the two clients disagree.
-            for unit in String(scalar).utf16 {
-                h = h &* 31 &+ UInt32(unit)
-            }
-        }
-        return Int(h % 360)
+    var stableHue: Int { Int(stableHash % 360) }
+
+    /// The 32-bit hash behind it, the same as `hash32()` in `src/wrapped.ts`.
+    /// Over UTF-16 code units, because that's what JavaScript iterates.
+    var stableHash: UInt32 {
+        utf16.reduce(0) { $0 &* 31 &+ UInt32($1) }
     }
 }
 

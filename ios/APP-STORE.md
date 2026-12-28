@@ -67,8 +67,8 @@ at least one per set, and takes up to ten:
 - iPad 13-inch: 2064 × 2752 or 2048 × 2732 (needed because the app supports iPad)
 
 Import `fixtures/sample-bookshelf.json` in Settings first, so the shelf isn't
-empty. Suggested order: the bookcase, Reading, Progress, the reader, a club, Year
-in Review. Don't show another reader's posts.
+empty. Suggested order: the bookcase, Reading, Progress, the reader, a club,
+Bookshelf Wrapped. Don't show another reader's posts.
 
 ## App Privacy answers
 
@@ -167,6 +167,6 @@ The simulator has no camera and forgives a missing App Group, so check these the
 - [ ] VoiceOver: open a book from the bookcase, rate a book, vote, and turn pages
       in the reader with the page buttons.
 - [ ] Settings → Accessibility → Larger Text at the largest size: Reading,
-      Progress, Year in Review.
-- [ ] Reduce Motion on: pages change without sliding.
+      Progress. (Wrapped's slides are fixed posters and don't follow the text size.)
+- [ ] Reduce Motion on: pages change without sliding, and Wrapped waits for a tap.
 - [ ] Create an account, then delete it.

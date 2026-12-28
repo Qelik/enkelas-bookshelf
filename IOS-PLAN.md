@@ -105,7 +105,7 @@ Current: 4 bottom-nav groups with sub-tabs (`NAV_GROUPS`, `src/app.ts:4689`),
 | Community recs (`renderCommunity`) | `CommunityView` | `List`, `Menu` category filter, `.refreshable` |
 | Book detail (`openBookPage`, `src/app.ts:1988`) | `BookDetailView` | `Form`/`List` sections: progress chart, logs, quotes, journal, characters, vocab |
 | Settings modal (`renderSettings`) | `SettingsView` | `Form` with `Section`, `NavigationLink`, `Toggle` |
-| Year in Review (`openYearReview`) | `YearReviewView` | `TabView(.page)` story cards, `ShareLink` |
+| Bookshelf Wrapped (`src/wrapped.ts`) | `WrappedView` | `Canvas` backdrops, `ImageRenderer` story images |
 
 ### Input & capture
 
@@ -651,7 +651,7 @@ gates, and the existing PWA benefits from it immediately.
 | ~~**M1**~~ ✅ | Persistent store, tab shell, Reading / Want / Library / Owned, search + sort + tag filter, book detail, session logging, add/edit with Open Library lookup | `ios/` | done |
 | ~~**M2**~~ ✅ | Session logging, **persisted timer** (survives an app kill), finish with page top-up, re-read, DNF, bookmark, lending, and all four note kinds (quotes/journal/characters/vocab). Live Activity deferred to M7 — it needs a Widget Extension target | `ios/` | done |
 | ~~**M3**~~ ✅ | Auth (Keychain), sync push/pull, 409 resolution, conflict log, foreground/background sync, change password, delete-account UI on MW's endpoint | `ios/` | done |
-| ~~**M4**~~ ✅ | Goals with pacing, streaks, badges, challenges, Swift Charts, insights, **calendar heatmap**, **Year in Review** and a shareable card rendered with `ImageRenderer` | `ios/` | done |
+| ~~**M4**~~ ✅ | Goals with pacing, streaks, badges, challenges, Swift Charts, insights, **calendar heatmap**, **Year in Review** (since replaced by **Bookshelf Wrapped**) and a shareable card rendered with `ImageRenderer` | `ios/` | done |
 | **M5** ✅ | ePub reader — **own engine, not Readium** (see ios/README). Import, ZIP + OPF/nav/NCX parsing, paginated reader, contents/bookmarks/highlights drawer, full-book search, offset-based highlights, save-a-quote, weighted progress, session clock + summary | `ios/` | done |
 | ~~**M6**~~ ✅ | Clubs with the server-side spoiler gate, live updates over a scoped WebSocket ticket, community board with voting, and report/block UI on MW's endpoints | `ios/` | done |
 | **M7** ✅ | Widget extension target (App Group + snapshot), three widgets, reading-session Live Activity, four App Intents + Siri phrases, Spotlight indexing with deep links, daily/loan reminders, Handoff, haptics, iPad split view | `ios/` | done |

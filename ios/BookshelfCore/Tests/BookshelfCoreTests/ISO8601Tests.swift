@@ -47,6 +47,21 @@ struct ISO8601FastPathTests {
             #expect(abs(back.timeIntervalSince1970 - date.timeIntervalSince1970) < 0.0005, "\(text)")
         }
     }
+
+    @Test("dates without a zone read as JavaScript reads them", arguments: [
+        ("2026-01-05T20:00:00", "2026-01-06T01:00:00.000Z"),   // local, winter time
+        ("2026-07-05T20:00", "2026-07-06T00:00:00.000Z"),      // local, summer time
+        ("2026-01-05", "2026-01-05T00:00:00.000Z"),            // a bare date is UTC
+        ("2026-01-05T20:00:00.000Z", "2026-01-05T20:00:00.000Z"),
+        ("2026-01-05T20:00:00+02:00", "2026-01-05T18:00:00.000Z"),
+    ])
+    func localDates(_ raw: String, _ expected: String) throws {
+        var newYork = Calendar(identifier: .gregorian)
+        newYork.timeZone = try #require(TimeZone(identifier: "America/New_York"))
+        let date = try #require(ISO8601.date(from: raw, localTo: newYork))
+        #expect(ISO8601.string(from: date) == expected)
+        #expect(ISO8601.date(from: "2026-02-30T00:00:00", localTo: newYork) == nil)
+    }
 }
 
 extension ISO8601DateFormatter {

@@ -4,9 +4,10 @@
  *
  *  - wrappedYear() is PURE over its arguments (books, goal, year, now). Every
  *    claim the story makes comes from it, and tests.html runs it against
- *    fixtures/wrapped-2026.json. The iOS port (not written yet) has to produce
- *    the same answers from the same fixture, so the tie-break rules written next
- *    to each stat are part of that contract, not incidental detail.
+ *    fixtures/wrapped-2026.json. The iOS port (Wrapped.swift in BookshelfCore)
+ *    has to produce the same answers from the same fixture, so the tie-break
+ *    rules written next to each stat are part of that contract, not incidental
+ *    detail.
  *
  *  - showWrapped() draws those facts as slides, plus a 1080×1920 image for each
  *    one. Screen and image are built from the same CardSpec, so a shared picture

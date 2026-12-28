@@ -9,9 +9,9 @@ import SwiftUI
 /// looked up, what you wrote halfway through, how long it took. Gathered onto
 /// one page they're worth keeping, which a rating never is.
 ///
-/// The card follows `YearReviewView`'s pattern exactly — the card *is* a SwiftUI
-/// view and `ImageRenderer` turns that same view into the shared image, so
-/// there's one layout rather than a screen and a separate canvas drawing of it.
+/// The card *is* a SwiftUI view and `ImageRenderer` turns that same view into the
+/// shared image, so there's one layout rather than a screen and a separate canvas
+/// drawing of it.
 struct KeepsakeView: View {
     @Environment(BookshelfStore.self) private var store
     @Environment(\.themeBackground) private var background
