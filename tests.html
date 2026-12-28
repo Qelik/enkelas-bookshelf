@@ -397,6 +397,73 @@
         eq(missed, 0, "no bucket lost its day key");
       });
 
+      // --- reading calendar ---------------------------------------------------
+      // Local-time dates (no Z): the calendar is about the reader's own days.
+      var calFor = function (books) { return T.calendarDays(T.normalize({ books: books }).books); };
+      var calOn = function (days, y, m, d) { return (days.get(new Date(y, m - 1, d).getTime()) || []).map(function (e) { return e.book.title + (e.finished ? "*" : "") + ":" + e.pages; }); };
+      test("the calendar puts a book on each day it was read, and marks the finish", function () {
+        var days = calFor([
+          { id: "a", title: "A", status: "finished", finishedAt: "2026-03-12T21:00:00", finishHistory: [{ date: "2026-03-12T21:00:00" }], logs: [{ date: "2026-03-10T08:00:00", pages: 20 }, { date: "2026-03-10T22:00:00", pages: 15 }, { date: "2026-03-12T20:00:00", pages: 5 }] },
+          { id: "b", title: "B", status: "reading", logs: [{ date: "2026-03-10T23:59:00", pages: 60 }, { date: "2026-03-12T07:00:00", pages: 90 }] },
+          { id: "c", title: "C", status: "want" }
+        ]);
+        eq(calOn(days, 2026, 3, 10), ["B:60", "A:35"], "one entry per book, most read first");
+        eq(calOn(days, 2026, 3, 11), [], "nothing that day");
+        eq(calOn(days, 2026, 3, 12), ["A*:5", "B:90"], "the finished book leads");
+        eq(days.size, 2, "and no other days");
+      });
+      test("a whole-book log never puts a book on a day of its own", function () {
+        // The finish date was corrected after the log was written.
+        var days = calFor([{ id: "a", title: "A", status: "finished", finishedAt: "2025-06-02T12:00:00", totalPages: 300, addedAt: "2024-01-01T00:00:00", logs: [{ date: "2026-01-05T12:00:00", pages: 300, note: "Added as already read" }] }]);
+        eq(calOn(days, 2025, 6, 2), ["A*:300"], "on the day it was finished, pages and all");
+        eq(calOn(days, 2026, 1, 5), [], "not where the log was left");
+      });
+      test("the pages logged by tapping Finish count on the day of that finish", function () {
+        var days = calFor([{ id: "a", title: "A", status: "finished", readCount: 2, finishedAt: "2026-12-12T20:00:00", finishHistory: [{ date: "2024-03-01T12:00:00" }, { date: "2026-12-12T20:00:00" }],
+          logs: [{ date: "2024-02-20T12:00:00", pages: 100 }, { date: "2024-03-01T12:00:00", pages: 300, note: "Finished the book" }, { date: "2026-12-12T09:00:00", pages: 40 }] }]);
+        eq([calOn(days, 2024, 2, 20), calOn(days, 2024, 3, 1), calOn(days, 2026, 12, 12)], [["A:100"], ["A*:300"], ["A*:40"]], "each read keeps its own pages");
+      });
+      test("only finishes that really happened count", function () {
+        var on = function (o) { return T.finishDates(norm1(Object.assign({ title: "X" }, o))).map(T.localDay); };
+        var day = function (d) { return { date: d + "T12:00:00" }; };
+        var undone = { startedAt: "2026-12-01T08:00:00", finishedAt: "2026-12-05T12:00:00", finishHistory: [day("2026-12-05")] };
+        ["reading", "want", "dnf"].forEach(function (s) { eq(on(Object.assign({ status: s }, undone)), [], "undone, now " + s); });
+        eq(on({ status: "finished", finishedAt: "2026-12-20T12:00:00", finishHistory: [day("2026-12-05"), day("2026-12-20")] }), ["2026-12-20"], "undone, then finished for real");
+        ["reading", "dnf"].forEach(function (s) { eq(on({ status: s, startedAt: "2026-06-01T08:00:00", finishedAt: "2026-01-20T12:00:00", finishHistory: [day("2026-01-20")] }), ["2026-01-20"], "a re-read, now " + s + ", keeps the first finish"); });
+        eq(on({ status: "finished", readCount: 2, finishedAt: "2019-05-10T12:00:00", finishHistory: [day("2026-01-20"), day("2019-05-10")] }), ["2019-05-10", "2026-01-20"], "an older read added later");
+        eq(on({ status: "finished", readCount: 2, finishedAt: "2018-05-10T12:00:00", finishHistory: [day("2026-01-20"), day("2019-05-10")] }), ["2018-05-10", "2026-01-20"], "and then corrected");
+        eq(on({ status: "finished", finishedAt: null, finishHistory: [day("2026-01-20")] }), [], "the date was cleared");
+        eq(on({ status: "finished", readCount: 2, finishedAt: null, finishHistory: [day("2024-01-20"), day("2026-01-20")] }), ["2024-01-20"], "cleared on the re-read only");
+      });
+      test("every read of a re-read book is on the calendar", function () {
+        var days = calFor([{ id: "a", title: "A", status: "finished", finishedAt: "2026-02-01T12:00:00", readCount: 2, finishHistory: [{ date: "2024-02-29T12:00:00" }, { date: "2026-01-30T12:00:00" }] }]);
+        eq([calOn(days, 2024, 2, 29), calOn(days, 2026, 2, 1), calOn(days, 2026, 1, 30)], [["A*:0"], ["A*:0"], []], "the corrected date replaces the last one");
+      });
+      var wrappedMod = await T.loadWrapped();
+      test("the calendar and Wrapped agree on when a book was finished", function () {
+        [
+          { status: "finished", finishedAt: "2026-02-01T12:00:00" },
+          { status: "finished", finishedAt: "2025-01-01T12:00:00", finishHistory: [{ date: "2024-05-01T12:00:00" }, { date: "2026-01-30T12:00:00" }] },
+          { status: "finished", finishedAt: null, finishHistory: [{ date: "2024-05-01T12:00:00" }, { date: null }] },
+          { status: "reading", startedAt: "2026-03-01T12:00:00", finishHistory: [{ date: "2026-01-30T12:00:00" }, { date: "2024-05-01T12:00:00" }] },
+          { status: "finished", readCount: 2, finishedAt: "2019-05-10T12:00:00", finishHistory: [{ date: "2026-01-20T12:00:00" }, { date: "2019-05-10T12:00:00" }] },
+          { status: "finished", finishedAt: null, finishHistory: [{ date: "2026-01-20T12:00:00" }] },
+          { status: "reading", startedAt: "2026-12-01T08:00:00", finishHistory: [{ date: "2026-12-05T12:00:00" }] },
+          { status: "dnf", finishedAt: "2026-02-01T12:00:00" }, { status: "want" }
+        ].forEach(function (b, i) { var n = norm1(Object.assign({ title: "X" }, b)); eq(T.finishDates(n), wrappedMod.finishDates(n), "case " + i); });
+      });
+      test("a month is laid out from the right weekday, one midnight per day", function () {
+        var blanks = function (c) { return c.filter(function (t) { return t === null; }).length; };
+        var feb = T.monthCells(2024, 1, 1); // 1 February 2024 was a Thursday
+        eq([blanks(feb), feb.length], [3, 32], "leap February, weeks from Monday");
+        eq(blanks(T.monthCells(2024, 1, 0)), 4, "weeks from Sunday");
+        eq(blanks(T.monthCells(2026, 1, 0)), 0, "a month that starts on the first weekday");
+        for (var m = 0; m < 12; m++) {
+          var days = T.monthCells(2026, m, 1).filter(function (t) { return t !== null; });
+          assert(days.every(function (t, i) { return t === T.startOfDay(t) && (!i || t === T.shiftDay(days[i - 1], 1)); }), "month " + (m + 1) + " steps by whole days");
+        }
+      });
+
       // --- badge facts -------------------------------------------------------
       // The tally every badge past "pages" and "books" is counted from. The iOS
       // core computes the same numbers from the same shelf in

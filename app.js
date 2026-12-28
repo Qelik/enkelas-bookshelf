@@ -69,7 +69,7 @@ const REPLACED_KEY = "enkelas-bookshelf-replaced";
 // this device. Offered back only to that account; never mixed into another.
 const ASIDE_KEY = "enkelas-bookshelf-aside";
 const SCHEMA_VERSION = 1;
-const APP_VERSION = "2026.12.22.5"; // bump alongside the sw.js CACHE version on each release
+const APP_VERSION = "2026.12.28.1"; // bump alongside the sw.js CACHE version on each release
 const DAY = 86400000;
 // URL of the Cloudflare sync worker. Empty = no accounts/sync (app stays fully local).
 // Set after deploy; a per-device override can be set via localStorage "enkelas-sync-api".
@@ -162,6 +162,7 @@ const NAV_GROUPS = [
         ] },
     { group: "progress", icon: "chart-bar", label: "Progress", views: [
             { view: "journey", icon: "compass", label: "Journey" },
+            { view: "calendar", icon: "calendar-month", label: "Calendar" },
             { view: "goals", icon: "target", label: "Goals" },
             { view: "stats", icon: "chart-bar", label: "Stats" },
             { view: "achievements", icon: "medal", label: "Achievements" },
@@ -2236,6 +2237,7 @@ const VIEW_RENDERERS = {
     library: () => renderLibrary(),
     owned: () => renderOwned(),
     journey: () => renderJourney(),
+    calendar: () => renderCalendar(),
     goals: () => renderGoal(),
     stats: () => { renderStatsView(); renderInsights(); },
     achievements: () => renderAchievements(),
@@ -2255,8 +2257,8 @@ function render() {
     const perfT0 = PERF ? performance.now() : 0;
     renderStats(); // header strip — on screen for every view
     renderStorageStatus();
-    // Only the view you're looking at is rebuilt; the other eight are marked
-    // stale and rebuilt when you navigate to them. Rebuilding all nine on every
+    // Only the view you're looking at is rebuilt; the others are marked
+    // stale and rebuilt when you navigate to them. Rebuilding them all on every
     // commit was pure waste — and the eReader commits once a minute while you read.
     Object.keys(VIEW_RENDERERS).forEach((v) => staleViews.add(v));
     renderActiveView();
@@ -3782,7 +3784,7 @@ function svgCalendar(perDay) {
             cells += `<rect x="${padL + c * (cell + gap)}" y="${padT + r * (cell + gap)}" width="${cell}" height="${cell}" rx="3" class="cal-cell cal-l${lvl}"><title>${fmtDate(new Date(t).toISOString())}: ${num(v)} pages</title></rect>`;
         }
     }
-    return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMinYMid meet" role="img" aria-label="reading calendar">${cells}</svg>`;
+    return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMinYMid meet" role="img" aria-label="reading activity">${cells}</svg>`;
 }
 // ---------------------------------------------------------------------------
 // Book detail + per-book progress chart
@@ -4901,6 +4903,277 @@ function renderJourney() {
         <span class="j-time">${new Date(e.t).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</span>
       </button>`;
     }).join("") + (ev.length > MAX ? `<p class="muted j-more">Showing the latest ${MAX} of ${num(ev.length)} moments.</p>` : "");
+}
+/** Logs that stand for a whole book, not a session that day (same list as wrapped.ts). */
+const LUMP_NOTES = new Set(["Added as already read", "Imported from Goodreads", "Finished the book"]);
+/** Every finished read of a book, oldest first. Same rule as finishDates() in
+ *  wrapped.ts, which loads on demand; tests.html holds the two to one answer. */
+function finishDates(b) {
+    const real = (iso) => { const d = iso ? new Date(iso) : null; return d && !isNaN(d.getTime()) ? d : null; };
+    // In the order they were recorded, which isn't always by date: a read from years
+    // ago can be added after a recent one.
+    const dates = (b.finishHistory || []).map((f) => real(f && f.date));
+    if (b.status === "finished") {
+        // finishedAt dates its own entry, or the last one if the edit form has changed
+        // or cleared the date since. That form never touches the history.
+        const current = real(b.finishedAt);
+        const own = current ? dates.findIndex((d) => !!d && d.getTime() === current.getTime()) : -1;
+        dates.splice(own < 0 ? Math.max(0, dates.length - 1) : own, 1);
+        dates.push(current);
+    }
+    else {
+        // Not finished now: it was only finished before if this read began later.
+        // Otherwise the entry is left over from a finish that was undone.
+        const started = real(b.startedAt);
+        if (!started || started.getTime() <= Math.max(0, ...dates.map((d) => d ? d.getTime() : 0)))
+            return [];
+    }
+    // One per read: a finish undone and then done again leaves an extra entry in front.
+    return dates.slice(-Math.max(1, b.readCount || 1)).filter((d) => !!d).sort((x, y) => x.getTime() - y.getTime());
+}
+/** Day key → the books of that day: finished ones first, then the most read. The
+ *  pages of a whole-book log go on the finish nearest to it: that date can be
+ *  corrected later, while the log stays where it was. */
+function calendarDays(books) {
+    const days = new Map();
+    const entry = (d, book) => {
+        const key = startOfDay(d);
+        const list = days.get(key) || [];
+        if (!list.length)
+            days.set(key, list);
+        let e = list.find((x) => x.book === book);
+        if (!e)
+            list.push(e = { book, pages: 0, minutes: 0, finished: false });
+        return e;
+    };
+    books.forEach((b) => {
+        const ends = finishDates(b);
+        b.logs.forEach((l) => {
+            const at = new Date(l.date);
+            if (!l.date || isNaN(at.getTime()))
+                return;
+            const gap = (d) => Math.abs(d.getTime() - at.getTime());
+            const d = LUMP_NOTES.has(String(l.note || "").trim()) ? ends.slice().sort((x, y) => gap(x) - gap(y))[0] : at;
+            if (!d)
+                return; // finished on an unknown day, or not finished after all
+            const e = entry(d, b);
+            e.pages += Number(l.pages) || 0;
+            e.minutes += Number(l.minutes) || 0;
+        });
+        ends.forEach((d) => { entry(d, b).finished = true; });
+    });
+    days.forEach((list) => list.sort((x, y) => Number(y.finished) - Number(x.finished) || y.pages - x.pages || y.minutes - x.minutes));
+    return days;
+}
+/** A month as rows of seven: null for the blanks before the 1st, then day keys. */
+function monthCells(year, month, weekStart) {
+    const lead = (new Date(year, month, 1).getDay() - weekStart + 7) % 7;
+    const count = new Date(year, month + 1, 0).getDate();
+    return Array.from({ length: lead + count }, (_, i) => i < lead ? null : startOfDay(new Date(year, month, i - lead + 1)));
+}
+/** The day a week starts on where the reader is, 0 for Sunday. Monday if the browser can't say. */
+function firstWeekday() {
+    try {
+        const loc = new Intl.Locale(navigator.language);
+        const info = loc.getWeekInfo ? loc.getWeekInfo() : loc.weekInfo;
+        if (info && info.firstDay)
+            return info.firstDay % 7;
+    }
+    catch (e) { /* an old browser */ }
+    return 1;
+}
+let calMode = "month";
+let calYear = new Date().getFullYear(), calMonth = new Date().getMonth();
+let calDay = null; // the day picked in the month, if any
+let calDrawn = startOfDay(new Date()); // the "today" the calendar was last drawn for
+const plural = (n, one) => num(n) + " " + one + (n === 1 ? "" : "s");
+function readingCalendar() { return derived("readingCalendar", () => calendarDays(state.books)); }
+/** The first and last month with anything to see, always reaching today, as year × 12 + month. */
+function calendarLimits(days) {
+    const months = Array.from(days.keys()).concat(Date.now()).map((t) => { const d = new Date(t); return d.getFullYear() * 12 + d.getMonth(); });
+    return [Math.min(...months), Math.max(...months)];
+}
+/** Today is part of the calendar, so a new day makes it out of date even if the shelf hasn't changed. */
+function checkCalendarDay() {
+    if (calDrawn === startOfDay(new Date()))
+        return;
+    staleViews.add("calendar");
+    if (activeView === "calendar")
+        renderActiveView();
+}
+/** The days of one month (or of a whole year) that have a book on them, in order. */
+function calendarSpan(days, year, month) {
+    return Array.from(days.entries())
+        .filter(([t]) => { const d = new Date(t); return d.getFullYear() === year && (month === undefined || d.getMonth() === month); })
+        .sort((a, b) => a[0] - b[0]);
+}
+function calendarSummary(span) {
+    const finished = new Set(span.flatMap(([, list]) => list.filter((e) => e.finished).map((e) => e.book.id))).size;
+    return { finished, days: span.length, text: [finished ? plural(finished, "book") + " finished" : "", span.length ? plural(span.length, "reading day") : ""].filter(Boolean).join(" · ") };
+}
+function calDate(t, opts) { return new Date(t).toLocaleDateString(undefined, opts); }
+function calDayLabel(t, list) {
+    return calDate(t, { weekday: "long", month: "long", day: "numeric" }) + ": " + list.map((e) => (e.finished ? "finished " : "read ") + e.book.title).join(", ");
+}
+function calendarMonthHTML(days, year, month) {
+    const start = firstWeekday(), today = startOfDay(new Date());
+    // 7 January 2024 was a Sunday: a week to read the day names off.
+    const names = Array.from({ length: 7 }, (_, i) => new Date(2024, 0, 7 + start + i).toLocaleDateString(undefined, { weekday: "short" }));
+    const cells = monthCells(year, month, start).map((t) => {
+        if (t === null)
+            return `<span></span>`;
+        const list = days.get(t) || [];
+        const cls = "rcal-day" + (t === today ? " today" : "") + (t > today ? " ahead" : "");
+        const n = `<span class="rcal-n">${new Date(t).getDate()}</span>`;
+        if (!list.length)
+            return `<span class="${cls}">${n}</span>`;
+        const shown = list.slice(0, 3);
+        return `<button type="button" class="${cls} has${list[0].finished ? " fin" : ""}" data-cal-day="${t}" data-n="${shown.length}" aria-pressed="${t === calDay}" aria-label="${esc(calDayLabel(t, list))}">
+        ${shown.map((e) => coverHTML(e.book)).join("")}${n}
+        ${list[0].finished ? `<span class="rcal-fin">${ico("check")}</span>` : ""}${list.length > 3 ? `<span class="rcal-more">+${list.length - 3}</span>` : ""}
+      </button>`;
+    });
+    return `<div class="rcal-week" aria-hidden="true">${names.map((n) => `<span>${esc(n)}</span>`).join("")}</div><div class="rcal-grid">${cells.join("")}</div>`;
+}
+function calendarYearHTML(days, year) {
+    const start = firstWeekday(), now = new Date();
+    return `<div class="rcal-year">` + Array.from({ length: 12 }, (_, m) => {
+        const sum = calendarSummary(calendarSpan(days, year, m));
+        const name = new Date(year, m, 1).toLocaleDateString(undefined, { month: "long" });
+        const ahead = !sum.days && new Date(year, m, 1) > now;
+        const cells = monthCells(year, m, start).map((t) => {
+            const list = t === null ? [] : days.get(t) || [];
+            return list.length ? `<span class="has${list[0].finished ? " fin" : ""}">${coverHTML(list[0].book)}</span>` : `<span${t === null ? ' class="off"' : ""}></span>`;
+        }).join("");
+        return `<button type="button" class="rcal-mini" data-cal-month="${m}"${ahead ? " disabled" : ""} aria-label="${esc(name + " " + year + (sum.text ? ": " + sum.text : ""))}">
+        <span class="rcal-mini-head"><strong>${esc(name)}</strong>${sum.finished ? `<small>${num(sum.finished)} finished</small>` : ""}</span>
+        <span class="rcal-mini-grid">${cells}</span>
+      </button>`;
+    }).join("") + `</div>`;
+}
+/** The list beside the month: every book of it, or only those of the picked day. */
+function calendarSideHTML(days, year, month) {
+    const row = (b, sub) => `<button type="button" class="rcal-row" data-action="detail" data-id="${b.id}">
+      ${coverHTML(b)}
+      <span class="rcal-row-main"><strong>${esc(b.title)}</strong><span>${esc(b.author) || "Unknown author"}</span><small>${esc(sub)}</small>${b.rating && hasFinished(b) ? starsHTML(b.rating) : ""}</span>
+    </button>`;
+    const amount = (b, pages, minutes) => pages ? plural(pages, b.format === "audio" ? "minute" : "page") : minutes ? plural(minutes, "minute") : "";
+    const picked = calDay !== null && days.get(calDay);
+    if (picked) {
+        return `<div class="rcal-side-head"><h3>${esc(calDate(calDay, { weekday: "long", month: "long", day: "numeric" }))}</h3><button type="button" class="ghost" data-cal-clear>Whole month</button></div>` +
+            picked.map((e) => row(e.book, [e.finished ? "Finished" : "Read", amount(e.book, e.pages, e.minutes)].filter(Boolean).join(" · "))).join("");
+    }
+    const name = new Date(year, month, 1).toLocaleDateString(undefined, { month: "long" });
+    const span = calendarSpan(days, year, month);
+    if (!span.length)
+        return `<p class="empty">${days.size ? `No books on the calendar for ${esc(name)} ${year}.` : "Log a session or finish a book, and its cover appears here on that day."}</p>`;
+    const books = new Map();
+    span.forEach(([t, list]) => list.forEach((e) => {
+        const s = books.get(e.book.id) || { book: e.book, days: 0, pages: 0, minutes: 0, finished: 0, last: 0 };
+        s.days++;
+        s.pages += e.pages;
+        s.minutes += e.minutes;
+        s.last = t;
+        if (e.finished)
+            s.finished = t;
+        books.set(e.book.id, s);
+    }));
+    // Still being read first, then the latest finish.
+    const list = Array.from(books.values()).sort((a, b) => Number(!!a.finished) - Number(!!b.finished) || b.last - a.last);
+    return `<div class="rcal-side-head"><h3>Books in ${esc(name)}</h3></div>` + list.map((s) => row(s.book, [
+        s.finished ? "Finished " + calDate(s.finished, { month: "short", day: "numeric" }) : "Read on " + plural(s.days, "day"),
+        amount(s.book, s.pages, s.minutes),
+    ].filter(Boolean).join(" · "))).join("");
+}
+function renderCalendar() {
+    const root = $("#rcal");
+    if (!root)
+        return;
+    const days = readingCalendar(), now = new Date(), year = calMode === "year";
+    if (calDay !== null && !days.has(calDay))
+        calDay = null; // its last session was deleted
+    const today = startOfDay(now);
+    if (today !== calDrawn) {
+        // Left open past midnight on what was then the current month: keep up with it.
+        const was = new Date(calDrawn);
+        if (calYear === was.getFullYear() && (year || calMonth === was.getMonth())) {
+            if (calYear !== now.getFullYear() || calMonth !== now.getMonth())
+                calDay = null;
+            calYear = now.getFullYear();
+            calMonth = now.getMonth();
+        }
+        calDrawn = today;
+    }
+    root.dataset.mode = calMode;
+    $$("#rcal-mode [data-cal-mode]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.calMode === calMode);
+        b.setAttribute("aria-pressed", String(b.dataset.calMode === calMode));
+    });
+    const [first, last] = calendarLimits(days).map((m) => year ? Math.floor(m / 12) : m);
+    const at = year ? calYear : calYear * 12 + calMonth, word = year ? "year" : "month";
+    [["#rcal-prev", at <= first, "Previous "], ["#rcal-next", at >= last, "Next "]].forEach(([sel, end, label]) => {
+        const b = $(sel);
+        b.disabled = end;
+        b.setAttribute("aria-label", label + word);
+    });
+    $("#rcal-today").hidden = calYear === now.getFullYear() && (year || calMonth === now.getMonth());
+    $("#rcal-title").textContent = year ? String(calYear) : new Date(calYear, calMonth, 1).toLocaleDateString(undefined, { month: "long", year: "numeric" });
+    $("#rcal-sub").textContent = calendarSummary(calendarSpan(days, calYear, year ? undefined : calMonth)).text || "No books this " + word;
+    $("#rcal-body").innerHTML = year ? calendarYearHTML(days, calYear) : calendarMonthHTML(days, calYear, calMonth);
+    $("#rcal-side").innerHTML = year ? "" : calendarSideHTML(days, calYear, calMonth);
+}
+function pickCalendarDay(t) {
+    calDay = t === calDay ? null : t;
+    // Only the list changes: redrawing the month would drop the focus and blink the covers.
+    $$("#rcal-body [data-cal-day]").forEach((b) => b.setAttribute("aria-pressed", String(Number(b.dataset.calDay) === calDay)));
+    const side = $("#rcal-side");
+    side.innerHTML = calendarSideHTML(readingCalendar(), calYear, calMonth);
+    // Beside the month it stays in view by itself (styles.css); under it, go to it.
+    const below = side.getBoundingClientRect().top >= $(".rcal-main").getBoundingClientRect().bottom;
+    if (calDay !== null && below)
+        side.scrollIntoView({ block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+}
+function onCalendarClick(e) {
+    const hit = (sel) => e.target.closest(sel);
+    const mode = hit("[data-cal-mode]"), step = hit("[data-cal-step]"), month = hit("[data-cal-month]"), day = hit("[data-cal-day]");
+    if (day) {
+        pickCalendarDay(Number(day.dataset.calDay));
+        return;
+    }
+    if (hit("[data-cal-clear]")) {
+        pickCalendarDay(null);
+        return;
+    }
+    const now = new Date();
+    if (mode) {
+        calMode = mode.dataset.calMode;
+        // Stepping through years keeps the month, which may not have come yet in this one.
+        const [first, last] = calendarLimits(readingCalendar());
+        const at = Math.min(Math.max(calYear * 12 + calMonth, first), last);
+        calYear = Math.floor(at / 12);
+        calMonth = at % 12;
+    }
+    else if (month) {
+        calMode = "month";
+        calMonth = Number(month.dataset.calMonth);
+    }
+    else if (step) {
+        const d = new Date(calYear, calMonth + Number(step.dataset.calStep) * (calMode === "year" ? 12 : 1), 1);
+        calYear = d.getFullYear();
+        calMonth = d.getMonth();
+    }
+    else if (hit("#rcal-today")) {
+        calYear = now.getFullYear();
+        calMonth = now.getMonth();
+    }
+    else
+        return;
+    calDay = null;
+    renderCalendar();
+    if (month) {
+        window.scrollTo(0, 0);
+        $("#rcal-title").focus({ preventScroll: true });
+    }
 }
 function renderStorageStatus() {
     const el = $("#storage-status");
@@ -9094,16 +9367,18 @@ function switchView(view) {
     activeView = view;
     document.body.dataset.view = view;
     $$(".view").forEach((v) => (v.hidden = v.id !== "view-" + view));
+    if (view === "calendar")
+        checkCalendarDay();
     if (staleViews.has(view))
         renderActiveView(); // it missed the changes while hidden
     const group = groupForView(view);
     if (group)
         lastViewPerGroup[group.group] = view;
-    renderBottomNav(group?.group);
-    renderSubnav(group, view);
     // The book page is a real page: hide the app chrome (header/stats/nav)
     // so it starts at the top with just the Back bar.
     document.body.classList.toggle("book-open", view === "book");
+    renderBottomNav(group?.group);
+    renderSubnav(group, view);
     if (changed)
         window.scrollTo(0, 0); // the page is one scroller; a new tab starts at its top
     if (view === "community")
@@ -9134,6 +9409,13 @@ function renderSubnav(group, view) {
     <button class="sub-tab${v.view === view ? " active" : ""}" data-view="${v.view}" aria-current="${v.view === view ? "page" : "false"}">
       ${ico(v.icon)} ${v.label}
     </button>`).join("");
+    // On a phone the row is wider than the screen; bring the open tab into it.
+    const tab = nav.querySelector(".sub-tab.active");
+    if (!tab)
+        return;
+    const t = tab.getBoundingClientRect(), n = nav.getBoundingClientRect();
+    if (t.left < n.left || t.right > n.right)
+        nav.scrollLeft += t.left - n.left - (n.width - t.width) / 2;
 }
 function onMainClick(e) {
     const fold = e.target.closest("[data-discover-toggle]");
@@ -9272,6 +9554,9 @@ function init() {
         goToTab(tab.dataset.view);
     });
     $("#main").addEventListener("click", onMainClick);
+    $("#view-calendar")?.addEventListener("click", onCalendarClick);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden)
+        checkCalendarDay(); });
     // Search + filters
     $("#reading-search").addEventListener("input", (e) => { readingQuery = e.target.value.trim(); renderReading(); });
     $("#want-search").addEventListener("input", (e) => { wantQuery = e.target.value.trim(); renderWant(); });
@@ -9955,6 +10240,6 @@ export const BookshelfAPI = {
 };
 window.BookshelfAPI = BookshelfAPI; // kept on window for console + backwards-compat
 // Pure(ish) helpers exposed for the no-build test harness (tests.html).
-window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, nextHintHTML, discoverQueries, discoverPicks, discoverTitleKey, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, shelfVerdict, seriesMatches, parseSeriesString, derived, Spines, loadShelfie, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, readMatchers, recIsRead, holdMovedTooFar, sameAccount, tokenExpired, looksLikeLapsedSession, signInAction, droppedBooks, sameShelf, loadWrapped, wrappedDefaultYear, wrappedBannerYear, coverHTML, recCardHTML, ico, isIcon, isRereading, firstBookTab, bookProgress, bookFacts, hasFinished, currentPages, pagesBefore, estimateFinish, bookmarkPassed, bookActions, profileCard, localDay, pickedDay, nextStamp, shelfInFile, epubMatch, sameTitle, safeAvatar, avatarHTML, makeAvatar };
+window.__test = { normalize, parseCSV, bookMatches, isJunkTag, authorMatches, cleanSubjects, parseList, readingStreak, readNextPicks, nextHintHTML, discoverQueries, discoverPicks, discoverTitleKey, bufToB64, b64ToBuf, startOfDay, shiftDay, dayspan, streakFromDays, dailyItems, badgeFactsFrom, shelfVerdict, seriesMatches, parseSeriesString, derived, Spines, loadShelfie, invalidateDerived, mergeShelfOrder, safeCoverUrl, passwordProblem, passwordStrength, canonicalISBN, readMatchers, recIsRead, holdMovedTooFar, sameAccount, tokenExpired, looksLikeLapsedSession, signInAction, droppedBooks, sameShelf, loadWrapped, wrappedDefaultYear, wrappedBannerYear, coverHTML, recCardHTML, ico, isIcon, isRereading, firstBookTab, bookProgress, bookFacts, hasFinished, currentPages, pagesBefore, estimateFinish, bookmarkPassed, bookActions, profileCard, localDay, pickedDay, nextStamp, shelfInFile, epubMatch, sameTitle, safeAvatar, avatarHTML, makeAvatar, finishDates, calendarDays, monthCells };
 document.addEventListener("DOMContentLoaded", init);
 // The reader used to wire up here too; it now loads on first use (see loadReader).

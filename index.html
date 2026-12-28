@@ -168,6 +168,34 @@
       <p class="empty" id="journey-empty" hidden>Your journey starts with your first book. Add one and start logging!</p>
     </section>
 
+    <!-- CALENDAR — covers on the days you read them, by month or by year -->
+    <section class="view" id="view-calendar" hidden>
+      <div class="view-head vh-row">
+        <h2><span class="wide">Reading </span>Calendar</h2>
+        <div class="head-controls">
+          <button class="ghost" id="rcal-today" hidden>Today</button>
+          <div class="view-toggle" id="rcal-mode" role="group" aria-label="Show the calendar by">
+            <button data-cal-mode="month" class="active" aria-pressed="true">Month</button>
+            <button data-cal-mode="year" aria-pressed="false">Year</button>
+          </div>
+        </div>
+      </div>
+      <div class="rcal" id="rcal" data-mode="month">
+        <div class="rcal-main">
+          <div class="rcal-nav">
+            <button class="icon-btn" id="rcal-prev" data-cal-step="-1" aria-label="Previous month"><i class="ico" data-ico="chevron-left"></i></button>
+            <div>
+              <h3 id="rcal-title" tabindex="-1" aria-live="polite"></h3>
+              <p class="muted" id="rcal-sub"></p>
+            </div>
+            <button class="icon-btn" id="rcal-next" data-cal-step="1" aria-label="Next month"><i class="ico" data-ico="chevron-right"></i></button>
+          </div>
+          <div id="rcal-body"></div>
+        </div>
+        <div class="rcal-side" id="rcal-side"></div>
+      </div>
+    </section>
+
     <!-- GOALS -->
     <section class="view" id="view-goals" hidden>
       <div class="view-head"><h2>Goals &amp; Challenges</h2></div>
@@ -216,7 +244,7 @@
       <div class="insights" id="insights"></div>
       <div class="stat-cards" id="stat-cards"></div>
       <div class="chart-card">
-        <h3>Reading calendar <span class="muted" id="cal-sub"></span></h3>
+        <h3>Reading activity <span class="muted" id="cal-sub"></span></h3>
         <div class="chart" id="chart-calendar"></div>
       </div>
       <div class="chart-card">

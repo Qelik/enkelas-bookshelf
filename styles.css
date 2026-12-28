@@ -1041,6 +1041,93 @@ html[data-theme="dark"] .lent-badge.overdue { background: #40291a; color: #e0a07
 .j-time { font-size: 11px; color: var(--ink-soft); white-space: nowrap; }
 .j-more { text-align: center; padding: 10px; }
 
+/* ---------- Reading calendar (Progress › Calendar) ----------
+   Days are cover-shaped, so a book fills its day like a cover on a shelf. */
+.rcal { display: grid; grid-template-columns: minmax(0, 700px) minmax(260px, 400px); gap: 26px; align-items: start; }
+.rcal[data-mode="year"] { display: block; }
+.rcal[data-mode="month"] .rcal-main { background: var(--paper-2); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-sm); padding: 14px 18px 18px; }
+.rcal-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 14px; text-align: center; }
+.rcal[data-mode="year"] .rcal-nav { max-width: 420px; margin: 0 auto 18px; }
+.rcal-nav h3 { margin: 0; font-size: 21px; line-height: 1.25; outline: none; }
+.rcal-nav p { margin: 2px 0 0; }
+.rcal-nav .icon-btn { width: 44px; height: 44px; padding: 0; font-size: 20px; }
+.rcal-nav .icon-btn:disabled { opacity: .3; cursor: default; background: none; }
+
+.rcal-week, .rcal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 7px; }
+.rcal-week { margin-bottom: 6px; font-size: 11.5px; font-weight: 600; color: var(--ink-soft); text-align: center; }
+.rcal-day { position: relative; display: block; aspect-ratio: 2 / 3; padding: 0; border-radius: 7px; background: var(--paper); box-shadow: inset 0 0 0 1px var(--line); color: var(--ink-soft); }
+.rcal-day.ahead { background: none; opacity: .6; }
+.rcal-n { position: absolute; top: 5px; left: 5px; min-width: 20px; height: 20px; padding: 0 4px; border-radius: 10px; font-size: 11.5px; font-weight: 600; line-height: 20px; text-align: center; font-variant-numeric: tabular-nums; }
+.rcal-day.has .rcal-n { background: rgba(28, 20, 12, .68); color: #fff; }
+.rcal-day.today .rcal-n { background: var(--accent); color: #fff; }
+.rcal-day.has { cursor: pointer; transition: transform .12s ease; }
+.rcal-day.has:hover { transform: translateY(-2px); }
+.rcal-day .cover { position: absolute; inset: 0; width: 100%; min-width: 0; height: 100%; border-radius: 7px; padding: 24px 4px 4px; font-size: 11px; line-height: 1.2; box-shadow: 0 2px 6px rgba(0, 0, 0, .2); }
+.rcal-day img.cover { padding: 0; }
+/* More than one book: fanned out, the finished or most read one in front. */
+.rcal-day[data-n="2"] .cover { width: 78%; height: 78%; inset: auto auto 0 0; z-index: 2; }
+.rcal-day[data-n="3"] .cover { width: 70%; height: 70%; inset: auto auto 0 0; z-index: 3; }
+.rcal-day[data-n="2"] .cover:nth-child(2) { inset: 0 0 auto auto; z-index: 1; }
+.rcal-day[data-n="3"] .cover:nth-child(2) { inset: 15% auto auto 15%; z-index: 2; }
+.rcal-day[data-n="3"] .cover:nth-child(3) { inset: 0 0 auto auto; z-index: 1; }
+.rcal-n, .rcal-fin, .rcal-more { z-index: 4; }
+.rcal-fin { position: absolute; right: -4px; bottom: -4px; width: 22px; height: 22px; border-radius: 50%; background: var(--green); color: #fff; font-size: 12px; display: flex; align-items: center; justify-content: center; box-shadow: 0 0 0 2px var(--paper-2); }
+.rcal-fin .ico { stroke-width: 3; }
+.rcal-more { position: absolute; top: 5px; right: 5px; padding: 0 5px; height: 20px; border-radius: 10px; background: rgba(28, 20, 12, .68); color: #fff; font-size: 11px; font-weight: 600; line-height: 20px; }
+.rcal-day[aria-pressed="true"], .rcal-day:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+.rcal-side { display: grid; gap: 8px; scroll-margin: 12px 0 calc(84px + env(safe-area-inset-bottom, 0px)); }
+.rcal-side-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 40px; }
+.rcal-side-head h3 { margin: 0; font-size: 17px; }
+.rcal-side-head .ghost { white-space: nowrap; }
+.rcal-row { display: flex; gap: 12px; align-items: center; width: 100%; padding: 10px; text-align: left; color: var(--ink); background: var(--paper-2); border: 1px solid var(--line); border-radius: 12px; transition: box-shadow .15s ease, border-color .15s ease; }
+.rcal-row:hover { box-shadow: var(--shadow-sm); border-color: var(--accent-soft); }
+.rcal-row .cover { width: 46px; min-width: 46px; height: 68px; font-size: 8px; padding: 3px; border-radius: 5px; }
+.rcal-row img.cover { padding: 0; }
+.rcal-row-main { min-width: 0; display: flex; flex-direction: column; gap: 1px; font-size: 13px; color: var(--ink-soft); }
+.rcal-row-main strong { font-family: var(--serif); font-size: 15.5px; line-height: 1.25; color: var(--ink); }
+.rcal-row-main small { font-size: 12.5px; }
+.rcal-row-main .stars { font-size: 13px; }
+
+.rcal-year { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 16px; }
+.rcal-mini { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; padding: 12px 14px 14px; text-align: left; color: var(--ink); background: var(--paper-2); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-sm); transition: box-shadow .2s ease; }
+.rcal-mini:hover:not(:disabled) { box-shadow: var(--shadow); }
+.rcal-mini:disabled { opacity: .5; cursor: default; box-shadow: none; }
+.rcal-mini-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; margin-bottom: 8px; }
+.rcal-mini-head strong { font-family: var(--serif); font-size: 16px; font-weight: 600; }
+.rcal-mini-head small { font-size: 11.5px; color: var(--ink-soft); white-space: nowrap; }
+.rcal-mini-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
+.rcal-mini-grid > span { aspect-ratio: 2 / 3; border-radius: 3px; background: var(--paper); box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
+.rcal-mini-grid > .off { background: none; box-shadow: none; }
+.rcal-mini-grid > .has { box-shadow: 0 1px 2px rgba(0, 0, 0, .25); }
+.rcal-mini .cover { width: 100%; min-width: 0; height: 100%; border-radius: 0; padding: 0; font-size: 0; box-shadow: none; }
+
+/* Beside the month, the list follows down the page. */
+@media (min-width: 981px) { .rcal-side { position: sticky; top: calc(12px + var(--safe-top)); } }
+@media (max-width: 980px) {
+  .rcal { grid-template-columns: minmax(0, 700px); gap: 18px; justify-content: center; }
+  .rcal-side { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+  .rcal-side-head, .rcal-side .empty { grid-column: 1 / -1; }
+}
+@media (max-width: 720px) {
+  #rcal-mode button { min-height: 40px; } /* as tall as Today, which comes and goes beside it */
+  .rcal[data-mode="month"] .rcal-main { padding: 8px 10px 12px; }
+  .rcal-nav { margin-bottom: 8px; }
+  .rcal-week, .rcal-grid { gap: 5px; }
+  .rcal-day, .rcal-day .cover { border-radius: 5px; }
+  .rcal-day .cover { padding: 20px 2px 2px; font-size: 7.5px; }
+  .rcal-n { top: 2px; left: 2px; min-width: 17px; height: 17px; padding: 0 3px; font-size: 10.5px; line-height: 17px; }
+  .rcal-fin { right: -3px; bottom: -3px; width: 17px; height: 17px; font-size: 9.5px; box-shadow: 0 0 0 1.5px var(--paper-2); }
+  .rcal-more { top: 2px; right: 2px; height: 17px; padding: 0 3px; font-size: 9.5px; line-height: 17px; }
+  .rcal-year { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .rcal-mini { padding: 9px 9px 10px; }
+  .rcal-mini-head strong { font-size: 14.5px; }
+  .rcal-mini-head small { font-size: 10.5px; }
+  .rcal-mini-grid { gap: 2px; }
+  .rcal-mini-grid > span { border-radius: 2px; }
+}
+@media (prefers-reduced-motion: reduce) { .rcal-day.has { transition: none; } .rcal-day.has:hover { transform: none; } }
+
 /* ---------- Journal / characters / vocab in the detail modal ---------- */
 
 /* ---------- Series progress view ---------- */

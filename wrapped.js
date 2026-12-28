@@ -42,23 +42,30 @@ function ref(b) {
  *
  * finishHistory has one entry per read. finishedAt is the current read's date,
  * and it's what the edit form changes, without touching the history. So for a
- * finished book the newest read takes finishedAt's date: someone who fixes a
- * finish date expects the fix to count. Goodreads imports have no history at
+ * finished book the read recorded last takes finishedAt's date: someone who fixes
+ * a finish date expects the fix to count. Goodreads imports have no history at
  * all, which leaves finishedAt as the only read. */
 export function finishDates(b) {
-    const hist = (b.finishHistory || [])
-        .map((f) => toDate(f && f.date))
-        .filter((d) => !!d)
-        .sort((x, y) => x.getTime() - y.getTime());
-    const current = b.status === "finished" ? toDate(b.finishedAt) : null;
-    if (current) {
-        if (hist.length)
-            hist[hist.length - 1] = current;
-        else
-            hist.push(current);
-        hist.sort((x, y) => x.getTime() - y.getTime());
+    // In the order they were recorded, which isn't always by date: a read from years
+    // ago can be added after a recent one.
+    const dates = (b.finishHistory || []).map((f) => toDate(f && f.date));
+    if (b.status === "finished") {
+        // finishedAt dates its own entry, or the last one if the edit form has changed
+        // or cleared the date since. That form never touches the history.
+        const current = toDate(b.finishedAt);
+        const own = current ? dates.findIndex((d) => !!d && d.getTime() === current.getTime()) : -1;
+        dates.splice(own < 0 ? Math.max(0, dates.length - 1) : own, 1);
+        dates.push(current);
     }
-    return hist;
+    else {
+        // Not finished now: it was only finished before if this read began later.
+        // Otherwise the entry is left over from a finish that was undone.
+        const started = toDate(b.startedAt);
+        if (!started || started.getTime() <= Math.max(0, ...dates.map((d) => d ? d.getTime() : 0)))
+            return [];
+    }
+    // One per read: a finish undone and then done again leaves an extra entry in front.
+    return dates.slice(-Math.max(1, b.readCount || 1)).filter((d) => !!d).sort((x, y) => x.getTime() - y.getTime());
 }
 /** Years with any finish or logged session, newest first. */
 export function yearsWithReading(books) {
